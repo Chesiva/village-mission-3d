@@ -1,0 +1,329 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+
+/* ------------------------------------------------------------------ *
+ *  HiluxController.js
+ *  Loads public/models/hilux_ready.glb (Draco) and drives it:
+ *   - arcade car physics (throttle, brake/reverse, speed sensitive steering)
+ *   - all four wheels roll with speed; front wheels steer
+ *   - body pitch/roll from acceleration, braking, cornering and ground
+ *   - driver door (door_fl) + tailgate smooth open/close animation
+ * ------------------------------------------------------------------ */
+
+const START_POSITION = new THREE.Vector3(0, 0, 30);
+
+const MAX_FORWARD_SPEED = 27; // m/s (~97 km/h)
+const MAX_REVERSE_SPEED = 8.5; // m/s (~31 km/h)
+const ENGINE_ACCEL = 9.5;
+const BRAKE_DECEL = 19.0;
+const REVERSE_ACCEL = 7.5;
+const MAX_STEER_LOW = 0.55; // radians at standstill
+const STEER_SPEED_FALLOFF = 0.62;
+
+const DOOR_OPEN_ANGLE = 1.1; // ~63 deg around the vertical front hinge
+const TAILGATE_OPEN_ANGLE = 1.22; // ~70 deg around the bottom hinge
+const DOOR_TRAVEL_TIME = 0.95; // seconds for a full open/close sweep
+
+const WORLD_LIMIT = 92; // keep the car on the test ground
+
+const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+const damping = (lambda, dt) => 1 - Math.exp(-lambda * dt);
+
+export class HiluxController {
+  constructor(scene, options = {}) {
+    this.scene = scene;
+    this.options = options;
+    this.modelUrl = options.modelUrl ?? `${import.meta.env.BASE_URL}models/hilux_ready.glb`;
+
+    this.root = new THREE.Group();
+    this.root.name = 'HiluxRoot';
+    this.root.position.copy(START_POSITION);
+    scene.add(this.root);
+
+    // Everything that leans with the suspension lives under this group.
+    this.tilt = new THREE.Group();
+    this.tilt.name = 'HiluxChassisTilt';
+    this.root.add(this.tilt);
+
+    // ----- driving state (plain data, meshes are only the view) -----
+    this.speed = 0; // m/s, + forward, - reverse
+    this.yaw = 0; // rad, + turns left (front of car = -Z at yaw 0)
+    this.steerAngle = 0; // front wheel angle, rad
+    this.rollAngle = 0; // accumulated wheel spin, rad
+    this.wheelRadius = 0.3806;
+    this.wheelBase = 3.07;
+    this.trackWidth = 1.57;
+
+    this.longAccel = 0;
+    this.pitch = 0;
+    this.pitchVel = 0;
+    this.roll = 0;
+    this.rollVel = 0;
+
+    this.doorProgress = 0; // 0 closed .. 1 open
+    this.doorTarget = 0;
+    this.doorEased = 0;
+
+    this.ready = false;
+    this.body = null;
+    this.doors = {};
+    this.tailgate = null;
+    this.wheels = { fl: null, fr: null, rl: null, rr: null };
+    this.frontWheels = [];
+    this.allWheels = [];
+    this.wheelLocals = {};
+  }
+
+  /* ----------------------------- loading ----------------------------- */
+
+  async load(onProgress) {
+    // three r187 DRACOLoader resolves its bundled WASM decoder automatically
+    // three r187 DRACOLoader resolves its bundled WASM decoder files
+    // automatically (Vite fingerprints them into the bundle). An explicit
+    // path can still be passed in options, e.g. for a self-hosted decoder.
+    const draco = new DRACOLoader();
+    if (this.options?.dracoPath) draco.setDecoderPath(this.options.dracoPath);
+    const loader = new GLTFLoader().setDRACOLoader(draco);
+
+    const gltf = await loader.loadAsync(this.modelUrl, (ev) => {
+      if (onProgress && ev.total) onProgress(clamp(ev.loaded / ev.total, 0, 1));
+    });
+    const model = gltf.scene;
+    model.updateMatrixWorld(true);
+
+    const names = [
+      'body',
+      'wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr',
+      'door_fl', 'door_fr', 'door_rl', 'door_rr',
+      'tailgate',
+    ];
+    const parts = {};
+    for (const n of names) {
+      const node = model.getObjectByName(n);
+      if (!node) throw new Error(`Hilux model is missing part "${n}"`);
+      parts[n] = node;
+    }
+
+    // Premium feel: shadows on every mesh and a slightly stronger IBL response.
+    const maxAniso = this.scene.userData.maxAnisotropy ?? 8;
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = true;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of mats) {
+        if (!m) continue;
+        if (m.map) m.map.anisotropy = maxAniso;
+        if ('envMapIntensity' in m) m.envMapIntensity = 1.15;
+        m.needsUpdate = true;
+      }
+    });
+
+    // Wheels ride on the root (they steer / spin on their own axles).
+    for (const [key, name] of [['fl', 'wheel_fl'], ['fr', 'wheel_fr'], ['rl', 'wheel_rl'], ['rr', 'wheel_rr']]) {
+      const w = parts[name];
+      this.root.add(w);
+      w.rotation.order = 'YXZ'; // steer (Y) first, then roll (X)
+      this.wheels[key] = w;
+      this.allWheels.push(w);
+      this.wheelLocals[key] = w.position.clone();
+    }
+    this.frontWheels = [this.wheels.fl, this.wheels.fr];
+
+    // Body + doors + tailgate ride on the tilting chassis group.
+    this.body = parts.body;
+    this.tilt.add(this.body);
+    this.doors = {
+      fl: parts.door_fl,
+      fr: parts.door_fr,
+      rl: parts.door_rl,
+      rr: parts.door_rr,
+    };
+    for (const key of Object.keys(this.doors)) this.tilt.add(this.doors[key]);
+    this.tailgate = parts.tailgate;
+    this.tilt.add(parts.tailgate);
+
+    // Measure the real wheel radius and wheelbase from the model.
+    const box = new THREE.Box3().setFromObject(parts.wheel_fl);
+    const size = box.getSize(new THREE.Vector3());
+    this.wheelRadius = Math.max(0.2, size.y * 0.5);
+    this.wheelBase = Math.abs(this.wheels.fl.position.z - this.wheels.rl.position.z);
+    this.trackWidth = Math.abs(this.wheels.fr.position.x - this.wheels.fl.position.x);
+
+    // Make sure the doors start fully closed.
+    this.doorProgress = 0;
+    this.doorTarget = 0;
+    this._applyDoorPose(0);
+
+    this.ready = true;
+    return this;
+  }
+
+  /* ------------------------------ input ------------------------------ */
+
+  toggleDoors() {
+    this.doorTarget = this.doorTarget > 0.5 ? 0 : 1;
+    return this.doorTarget > 0.5;
+  }
+
+  setDoorOpen(open) {
+    this.doorTarget = open ? 1 : 0;
+  }
+
+  get doorOpen() {
+    return this.doorTarget > 0.5;
+  }
+
+  get speedKmh() {
+    return Math.abs(this.speed) * 3.6;
+  }
+
+  get position() {
+    return this.root.position;
+  }
+
+  get forwardVector() {
+    return new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+  }
+
+  /* ------------------------------ update ----------------------------- */
+
+  /**
+   * @param {number} dt seconds (already clamped)
+   * @param {{steer:number, throttle:number, brake:number}} input
+   *        steer: -1 left .. +1 right, throttle/brake: 0..1
+   * @param {{getGroundHeightAt:(x:number,z:number)=>number}} ground
+   */
+  update(dt, input, ground) {
+    if (!this.ready) return;
+    dt = clamp(dt, 0, 0.05);
+
+    const throttle = clamp(input?.throttle ?? 0, 0, 1);
+    const brake = clamp(input?.brake ?? 0, 0, 1);
+    const steerInput = clamp(input?.steer ?? 0, -1, 1);
+
+    /* ---------------- longitudinal speed ---------------- */
+    const prevSpeed = this.speed;
+
+    if (throttle > 0) {
+      if (this.speed < -0.3) {
+        this.speed = Math.min(0, this.speed + BRAKE_DECEL * throttle * dt);
+      } else {
+        const ratio = clamp(this.speed / MAX_FORWARD_SPEED, 0, 1);
+        this.speed += throttle * (ENGINE_ACCEL - 5.8 * ratio) * dt;
+      }
+    }
+    if (brake > 0) {
+      if (this.speed > 0.35) {
+        this.speed -= brake * BRAKE_DECEL * dt;
+      } else {
+        this.speed -= brake * REVERSE_ACCEL * dt;
+      }
+    }
+    if (throttle === 0 && brake === 0) {
+      const drag = 1.4 + 0.035 * this.speed * this.speed;
+      const dec = Math.min(Math.abs(this.speed), drag * dt);
+      this.speed -= Math.sign(this.speed) * dec;
+    } else if (throttle > 0 && this.speed > 0) {
+      // rolling / air drag while accelerating
+      this.speed -= (0.35 + 0.02 * this.speed) * dt;
+    }
+    this.speed = clamp(this.speed, -MAX_REVERSE_SPEED, MAX_FORWARD_SPEED);
+    if (Math.abs(this.speed) < 0.02 && throttle === 0 && brake === 0) this.speed = 0;
+
+    /* ---------------- steering ---------------- */
+    const speedAbs = Math.abs(this.speed);
+    const steerLimit = MAX_STEER_LOW * (1 - STEER_SPEED_FALLOFF * clamp(speedAbs / MAX_FORWARD_SPEED, 0, 1));
+    // input.steer = +1 (right) -> negative wheel yaw; -1 (left) -> positive yaw
+    const targetSteer = -steerInput * steerLimit;
+    this.steerAngle += (targetSteer - this.steerAngle) * damping(9, dt);
+
+    /* ---------------- yaw + position ---------------- */
+    const yawRate = (this.speed / this.wheelBase) * Math.tan(this.steerAngle);
+    this.yaw += yawRate * dt;
+    this.root.rotation.y = this.yaw;
+
+    const sinY = Math.sin(this.yaw);
+    const cosY = Math.cos(this.yaw);
+    this.root.position.x += -sinY * this.speed * dt;
+    this.root.position.z += -cosY * this.speed * dt;
+
+    // soft boundary so the Hilux cannot leave the test ground
+    let clamped = false;
+    if (this.root.position.x > WORLD_LIMIT) { this.root.position.x = WORLD_LIMIT; clamped = true; }
+    if (this.root.position.x < -WORLD_LIMIT) { this.root.position.x = -WORLD_LIMIT; clamped = true; }
+    if (this.root.position.z > WORLD_LIMIT) { this.root.position.z = WORLD_LIMIT; clamped = true; }
+    if (this.root.position.z < -WORLD_LIMIT) { this.root.position.z = -WORLD_LIMIT; clamped = true; }
+    if (clamped) this.speed *= 0.4;
+
+    /* ---------------- ground contact & body attitude ---------------- */
+    const cx = this.root.position.x;
+    const cz = this.root.position.z;
+    const wheelWorld = (key) => {
+      const l = this.wheelLocals[key];
+      // rotate local (x, z) by yaw around Y
+      const wx = cx + l.x * cosY + l.z * sinY;
+      const wz = cz - l.x * sinY + l.z * cosY;
+      return ground.getGroundHeightAt(wx, wz);
+    };
+    const hFL = wheelWorld('fl');
+    const hFR = wheelWorld('fr');
+    const hRL = wheelWorld('rl');
+    const hRR = wheelWorld('rr');
+    const frontAvg = (hFL + hFR) / 2;
+    const rearAvg = (hRL + hRR) / 2;
+    const leftAvg = (hFL + hRL) / 2;
+    const rightAvg = (hFR + hRR) / 2;
+    const groundY = (hFL + hFR + hRL + hRR) / 4;
+
+    this.root.position.y += (groundY - this.root.position.y) * damping(22, dt);
+
+    // front higher -> nose up (+X rotation); right higher -> right side up (+Z rotation)
+    const groundPitch = Math.atan2(frontAvg - rearAvg, this.wheelBase);
+    const groundRoll = Math.atan2(rightAvg - leftAvg, this.trackWidth);
+
+    const rawAccel = (this.speed - prevSpeed) / Math.max(dt, 1e-4);
+    this.longAccel += (rawAccel - this.longAccel) * damping(6, dt);
+    const latAccel = this.speed * yawRate; // + when turning left
+
+    // gentle squat on throttle, dive on brake, lean out of corners
+    const accelPitch = clamp(this.longAccel * 0.0045, -0.055, 0.045);
+    const turnRoll = clamp(-latAccel * 0.0085, -0.075, 0.075);
+
+    const targetPitch = groundPitch + accelPitch;
+    const targetRoll = groundRoll + turnRoll;
+
+    // slightly under-damped spring so bumps give a soft realistic bob
+    this.pitchVel += ((targetPitch - this.pitch) * 85 - this.pitchVel * 12.5) * dt;
+    this.pitch += this.pitchVel * dt;
+    this.rollVel += ((targetRoll - this.roll) * 85 - this.rollVel * 12.5) * dt;
+    this.roll += this.rollVel * dt;
+    this.pitch = clamp(this.pitch, -0.14, 0.14);
+    this.roll = clamp(this.roll, -0.14, 0.14);
+    this.tilt.rotation.x = this.pitch;
+    this.tilt.rotation.z = this.roll;
+
+    /* ---------------- wheels: roll + steer ---------------- */
+    this.rollAngle -= (this.speed * dt) / this.wheelRadius;
+    if (this.rollAngle > Math.PI * 2) this.rollAngle -= Math.PI * 2;
+    if (this.rollAngle < -Math.PI * 2) this.rollAngle += Math.PI * 2;
+    for (const w of this.allWheels) w.rotation.x = this.rollAngle;
+    for (const w of this.frontWheels) w.rotation.y = this.steerAngle;
+
+    /* ---------------- doors + tailgate ---------------- */
+    const dir = Math.sign(this.doorTarget - this.doorProgress);
+    if (dir !== 0) {
+      const step = (dt / DOOR_TRAVEL_TIME) * dir;
+      this.doorProgress = clamp(this.doorProgress + step, 0, 1);
+    }
+    this._applyDoorPose(this.doorProgress);
+  }
+
+  _applyDoorPose(t) {
+    const eased = t * t * (3 - 2 * t); // smooth ease-in / ease-out
+    this.doorEased = eased;
+    if (this.doors.fl) this.doors.fl.rotation.y = -DOOR_OPEN_ANGLE * eased;
+    if (this.tailgate) this.tailgate.rotation.x = TAILGATE_OPEN_ANGLE * eased;
+  }
+}

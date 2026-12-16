@@ -1,0 +1,20 @@
+{
+  "name": "village-mission-3d",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Hilux driving and door test stage for the village action-mission game",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "deploy": "npm run build && gh-pages -d dist"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "gh-pages": "^6.3.0",
+    "vite": "^8.4.4"
+  }
+}

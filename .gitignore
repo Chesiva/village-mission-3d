@@ -1,0 +1,21 @@
+# Dependencies & build output
+node_modules/
+dist/
+.vite/
+
+# Raw source models & large archives stay local only
+raw_models/
+
+# Never commit secrets, tokens or local env files
+.env
+.env.*
+*.token
+*.secret
+*.key
+*.pem
+
+# Logs & OS noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
