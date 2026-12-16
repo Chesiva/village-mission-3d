@@ -46,7 +46,18 @@ let controller = null;
 let cameraRig = null;
 
 const audio = new VehicleAudio();
+// Auto-enable the engine on the very first control input (GAS / BRAKE / steer).
+// AudioContext itself is resumed lazily by initOnFirstGesture() on the next
+// real pointer/key event that reaches the browser's gesture gate.
 audio.initOnFirstGesture();
+audio.enabled = true;
+
+const onFirstDriveInput = (input) => {
+  if (audio._driveArmed) return;
+  if (input.throttle > 0 || input.brake > 0 || input.steer !== 0) {
+    audio._driveArmed = true;
+  }
+};
 
 const toggleFullscreen = () => {
   if (document.fullscreenElement) {
@@ -71,20 +82,13 @@ const hud = new ControlsHUD({
     audio.doorThud();
   },
   onToggleFullscreen: toggleFullscreen,
-  onToggleSound: () => {
-    audio.setEnabled(!audio.enabled);
-    hud.setSoundEnabled(audio.enabled);
-  },
-  onHorn: () => audio.horn(),
 });
 
 controller = new HiluxController(scene);
 cameraRig = new CameraRig(camera, renderer.domElement, controller);
 hud.setCameraMode(cameraRig.mode);
 hud.setDoorState(false);
-hud.setSpeed(0);
-hud.setSoundEnabled(false);
-hud.setHornAvailable(true);
+hud.setSpeed(0, 0);
 
 /* ----------------------------- resize ------------------------------ */
 function onResize() {
@@ -108,17 +112,20 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(Math.max(timer.getDelta(), 0), 0.05);
 
   const input = hud.getInput();
+  onFirstDriveInput(input);
   controller.update(dt, input, ground);
   cameraRig.update(dt);
   ground.updateSunTarget(controller.position);
 
   if (controller.ready) {
-    audio.setEngineSpeed(controller.speedKmh);
-    audio.setEngineActive(input.throttle > 0 || controller.speed > 0.35);
-    if (input.brake > 0 && controller.speed > 0.35) audio.brake();
+    // Simulated 5-speed gearbox: gear 1..5 from speed, N/R at standstill
+    const gear = controller.gear;
+    audio.update(dt);
+    audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0, gear);
+    if (input.brake > 0.7 && controller.speed > 2) audio.brakeSkid();
   }
 
-  hud.setSpeed(controller.speedKmh);
+  hud.setSpeed(controller.speedKmh, controller.gear);
   hud.setDoorState(controller.doorOpen);
 
   renderer.render(scene, camera);

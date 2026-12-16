@@ -11,8 +11,8 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 export const CAMERA_MODES = ['Chase', 'Hood', 'Orbit'];
 
-const CHASE_DISTANCE = 6.8;
-const CHASE_HEIGHT = 2.65;
+const CHASE_DISTANCE = 5.0;
+const CHASE_HEIGHT = 2.35;
 
 export class CameraRig {
   constructor(camera, domElement, car) {
@@ -70,11 +70,9 @@ export class CameraRig {
     const p = car.position;
     const fx = -Math.sin(car.yaw);
     const fz = -Math.cos(car.yaw);
-    const speedK = Math.min(Math.abs(car.speed), 27);
-    const dist = CHASE_DISTANCE + speedK * 0.075;
-    const height = CHASE_HEIGHT + speedK * 0.012;
-    outPos.set(p.x - fx * dist, p.y + height, p.z - fz * dist);
-    outLook.set(p.x + fx * 2.8, p.y + 1.12, p.z + fz * 2.8);
+    // Keep the car large in frame at all speeds – no pull-back at high speed.
+    outPos.set(p.x - fx * CHASE_DISTANCE, p.y + CHASE_HEIGHT, p.z - fz * CHASE_DISTANCE);
+    outLook.set(p.x + fx * 2.4, p.y + 1.12, p.z + fz * 2.4);
   }
 
   _snapChase() {

@@ -2,8 +2,8 @@
  *  ControlsHUD.js
  *  Touch + keyboard controls and on-screen HUD:
  *   - Left / Right steering buttons, GAS, BRAKE/REV (multi-touch safe)
- *   - Top KM/H speedometer with bar
- *   - CAM button (Chase / Hood / Orbit) and DOOR button (door + tailgate)
+ *   - Top KM/H speedometer + Gear indicator
+ *   - FS / CAM / DOOR buttons
  *   - Keyboard: WASD / Arrows to drive, E = door, C = camera
  * ------------------------------------------------------------------ */
 
@@ -19,11 +19,9 @@ const KEY_MAP = {
 };
 
 export class ControlsHUD {
-  constructor({ onCameraCycle, onDoorToggle, onToggleFullscreen, onToggleSound, onHorn } = {}) {
+  constructor({ onCameraCycle, onDoorToggle, onToggleFullscreen } = {}) {
     this.onCameraCycle = onCameraCycle ?? (() => {});
     this.onDoorToggle = onDoorToggle ?? (() => {});
-    this.onToggleSound = onToggleSound ?? (() => {});
-    this.onHorn = onHorn ?? (() => {});
     this.onToggleFullscreen = onToggleFullscreen ?? (() => {});
 
     this.keyActive = { gas: false, brake: false, left: false, right: false };
@@ -54,19 +52,13 @@ export class ControlsHUD {
               <span class="speedo-unit">KM/H</span>
             </div>
             <div class="speedo-track"><i id="speedFill"></i></div>
+            <div class="gear-chip" id="gearChip"><span id="gearValue">N</span></div>
           </div>
 
           <div class="top-actions">
             <button type="button" class="pill-btn" id="btnFs" aria-label="Toggle full screen">
               <span class="pill-label">FS</span>
               <small>Screen</small>
-            </button>
-            <button type="button" class="pill-btn" id="btnSnd" aria-label="Toggle engine audio">
-              <span class="pill-label">SND</span>
-              <small id="sndLabel">Off</small>
-            </button>
-            <button type="button" class="pill-btn" id="btnHorn" aria-label="Honk">
-              <span class="pill-label">HORN</span>
             </button>
             <button type="button" class="pill-btn" id="btnCam" aria-label="Change camera">
               <span class="pill-label">CAM</span>
@@ -120,10 +112,9 @@ export class ControlsHUD {
       speedValue: this.root.querySelector('#speedValue'),
       speedFill: this.root.querySelector('#speedFill'),
       speedo: this.root.querySelector('#speedo'),
+      gearChip: this.root.querySelector('#gearChip'),
+      gearValue: this.root.querySelector('#gearValue'),
       btnFs: this.root.querySelector('#btnFs'),
-      btnSnd: this.root.querySelector('#btnSnd'),
-      sndLabel: this.root.querySelector('#sndLabel'),
-      btnHorn: this.root.querySelector('#btnHorn'),
       btnCam: this.root.querySelector('#btnCam'),
       btnDoor: this.root.querySelector('#btnDoor'),
       camModeLabel: this.root.querySelector('#camModeLabel'),
@@ -137,7 +128,7 @@ export class ControlsHUD {
       loadText: this.root.querySelector('#loadText'),
     };
     this._lastSpeed = -1;
-    this._lastSpeedText = '';
+    this._lastGear = '';
   }
 
   /* ---------------------------- touch ---------------------------- */
@@ -174,14 +165,6 @@ export class ControlsHUD {
     this.el.btnFs.addEventListener('click', (e) => {
       e.preventDefault();
       this.onToggleFullscreen();
-    });
-    this.el.btnSnd.addEventListener('click', (e) => {
-      e.preventDefault();
-      this.onToggleSound?.();
-    });
-    this.el.btnHorn.addEventListener('click', (e) => {
-      e.preventDefault();
-      this.onHorn?.();
     });
     this.el.btnCam.addEventListener('click', (e) => {
       e.preventDefault();
@@ -251,7 +234,11 @@ export class ControlsHUD {
     };
   }
 
-  setSpeed(kmh) {
+  /**
+   * @param {number} kmh  current speed
+   * @param {string|number} gear  'N' | 'R' | 1..5
+   */
+  setSpeed(kmh, gear) {
     const rounded = Math.round(kmh);
     if (rounded !== this._lastSpeed) {
       this._lastSpeed = rounded;
@@ -260,19 +247,17 @@ export class ControlsHUD {
       this.el.speedFill.style.transform = `scaleX(${(pct / 100).toFixed(3)})`;
       this.el.speedo.classList.toggle('fast', kmh > 70);
     }
+    const g = String(gear ?? 'N');
+    if (g !== this._lastGear) {
+      this._lastGear = g;
+      this.el.gearValue.textContent = g;
+      this.el.gearChip.classList.toggle('r', g === 'R');
+      this.el.gearChip.classList.toggle('drive', g !== 'N' && g !== 'R');
+    }
   }
 
   setCameraMode(mode) {
     this.el.camModeLabel.textContent = mode;
-  }
-
-  setSoundEnabled(on) {
-    this.el.btnSnd.classList.toggle('on', on);
-    this.el.sndLabel.textContent = on ? 'On' : 'Off';
-  }
-
-  setHornAvailable(avail) {
-    this.el.btnHorn.style.display = avail ? '' : 'none';
   }
 
   setDoorState(open) {

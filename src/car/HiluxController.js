@@ -23,6 +23,15 @@ const REVERSE_THRESHOLD = 0.35; // m/s; above this, brake stops the car
 const SWITCH_EPS = 0.5; // m/s; deadband so the progressive schedule advances
 const MAX_STEER_LOW = 0.55; // radians at standstill
 const STEER_SPEED_FALLOFF = 0.62;
+const STEER_INERTIA_LAM = 7.0; // rad/s – how fast the wheel tracks the target
+// Heaviness: the 2-tonne Hilux body feels the road.
+const SPRING_K = 55;   // spring constant (rad/s²)
+const SPRING_C = 9.5;  // damping ratio (under-damped → soft bob)
+const ACCEL_PITCH_GAIN = 0.0062;   // squat / dive magnitude
+const TURN_ROLL_GAIN = 0.012;      // lean-out of corners
+const BRAKE_DIVE_GAIN = 0.0072;    // extra nose-down on hard braking
+const MICRO_VIB_AMPL = 0.0021;     // rad – chassis micro-tremor at speed
+const MICRO_VIB_FREQ = 21;         // Hz – road vibration frequency
 
 const DOOR_OPEN_ANGLE = 1.1; // ~63 deg around the vertical front hinge
 const TAILGATE_OPEN_ANGLE = 1.22; // ~70 deg around the bottom hinge
@@ -63,6 +72,7 @@ export class HiluxController {
     this.pitchVel = 0;
     this.roll = 0;
     this.rollVel = 0;
+    this._vibPhase = 0; // micro-vibration phase accumulator
 
     this.doorProgress = 0; // 0 closed .. 1 open
     this.doorTarget = 0;
@@ -182,6 +192,17 @@ export class HiluxController {
     return Math.abs(this.speed) * 3.6;
   }
 
+  /** Simulated 5-speed gearbox (N + 1..5) driven by car speed. */
+  get gear() {
+    const kmh = this.speedKmh;
+    if (kmh < 1) return this.speed < 0 ? 'R' : 'N';
+    if (kmh < 18) return 1;
+    if (kmh < 35) return 2;
+    if (kmh < 55) return 3;
+    if (kmh < 78) return 4;
+    return 5;
+  }
+
   get position() {
     return this.root.position;
   }
@@ -239,12 +260,17 @@ export class HiluxController {
     this.speed = clamp(this.speed, -MAX_REVERSE_SPEED, MAX_FORWARD_SPEED);
     if (Math.abs(this.speed) < 0.02 && throttle === 0 && brake === 0) this.speed = 0;
 
-    /* ---------------- steering ---------------- */
+    /* ---------------- steering (speed-weighted) ---------------- */
     const speedAbs = Math.abs(this.speed);
-    const steerLimit = MAX_STEER_LOW * (1 - STEER_SPEED_FALLOFF * clamp(speedAbs / MAX_FORWARD_SPEED, 0, 1));
+    // Steering becomes noticeably heavier as speed rises:
+    // the same wheel angle at 90 km/h turns the car much less than at 10 km/h.
+    const speedFactor = 1 - STEER_SPEED_FALLOFF * clamp(speedAbs / MAX_FORWARD_SPEED, 0, 1);
+    const steerLimit = MAX_STEER_LOW * speedFactor;
     // input.steer = +1 (right) -> negative wheel yaw; -1 (left) -> positive yaw
     const targetSteer = -steerInput * steerLimit;
-    this.steerAngle += (targetSteer - this.steerAngle) * damping(9, dt);
+    // Heavier inertia at speed: the wheel takes longer to swing (real 2-t feel)
+    const steerLam = STEER_INERTIA_LAM * (1 - 0.45 * clamp(speedAbs / MAX_FORWARD_SPEED, 0, 1));
+    this.steerAngle += (targetSteer - this.steerAngle) * damping(steerLam, dt);
 
     /* ---------------- yaw + position ---------------- */
     const yawRate = (this.speed / this.wheelBase) * Math.tan(this.steerAngle);
@@ -293,23 +319,37 @@ export class HiluxController {
     const rawAccel = (this.speed - prevSpeed) / Math.max(dt, 1e-4);
     this.longAccel += (rawAccel - this.longAccel) * damping(6, dt);
     const latAccel = this.speed * yawRate; // + when turning left
+    const braking = brake > 0 && this.speed > 0.5;
 
-    // gentle squat on throttle, dive on brake, lean out of corners
-    const accelPitch = clamp(this.longAccel * 0.0045, -0.055, 0.045);
-    const turnRoll = clamp(-latAccel * 0.0085, -0.075, 0.075);
+    // Heaviness: squat on throttle, nose-dive on brake, lean out of corners.
+    // BRAKE is weighted more strongly than GAS (the front carries the load).
+    const accelPitch = clamp(this.longAccel * ACCEL_PITCH_GAIN, -0.085, 0.06);
+    const brakeDive = braking ? BRAKE_DIVE_GAIN * clamp(this.speed / MAX_FORWARD_SPEED, 0, 1) : 0;
+    const turnRoll = clamp(-latAccel * TURN_ROLL_GAIN, -0.09, 0.09);
 
-    const targetPitch = groundPitch + accelPitch;
+    const targetPitch = groundPitch + accelPitch - brakeDive;
     const targetRoll = groundRoll + turnRoll;
 
-    // slightly under-damped spring so bumps give a soft realistic bob
-    this.pitchVel += ((targetPitch - this.pitch) * 85 - this.pitchVel * 12.5) * dt;
+    // Under-damped spring (soft 2-tonne body): slow settling with a gentle bob
+    this.pitchVel += ((targetPitch - this.pitch) * SPRING_K - this.pitchVel * SPRING_C) * dt;
     this.pitch += this.pitchVel * dt;
-    this.rollVel += ((targetRoll - this.roll) * 85 - this.rollVel * 12.5) * dt;
+    this.rollVel += ((targetRoll - this.roll) * SPRING_K - this.rollVel * SPRING_C) * dt;
     this.roll += this.rollVel * dt;
-    this.pitch = clamp(this.pitch, -0.14, 0.14);
-    this.roll = clamp(this.roll, -0.14, 0.14);
-    this.tilt.rotation.x = this.pitch;
-    this.tilt.rotation.z = this.roll;
+    this.pitch = clamp(this.pitch, -0.16, 0.16);
+    this.roll = clamp(this.roll, -0.16, 0.16);
+
+    // Micro-vibration: subtle chassis tremor that grows with speed
+    const vibStrength = clamp(speedAbs / MAX_FORWARD_SPEED, 0, 1) ** 1.4;
+    if (vibStrength > 0.01) {
+      this._vibPhase += MICRO_VIB_FREQ * Math.PI * 2 * dt;
+      const vib = Math.sin(this._vibPhase) * MICRO_VIB_AMPL * vibStrength;
+      const vibRoll = Math.cos(this._vibPhase * 1.31) * MICRO_VIB_AMPL * 0.6 * vibStrength;
+      this.tilt.rotation.x = this.pitch + vib;
+      this.tilt.rotation.z = this.roll + vibRoll;
+    } else {
+      this.tilt.rotation.x = this.pitch;
+      this.tilt.rotation.z = this.roll;
+    }
 
     /* ---------------- wheels: roll + steer ---------------- */
     this.rollAngle -= (this.speed * dt) / this.wheelRadius;
