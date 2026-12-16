@@ -50,7 +50,7 @@ const audio = new VehicleAudio();
 // AudioContext itself is resumed lazily by initOnFirstGesture() on the next
 // real pointer/key event that reaches the browser's gesture gate.
 audio.initOnFirstGesture();
-audio.enabled = true;
+audio.setEnabled(true);
 
 const onFirstDriveInput = (input) => {
   if (audio._driveArmed) return;
@@ -123,6 +123,11 @@ renderer.setAnimationLoop(() => {
     audio.update(dt);
     audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0, gear);
     if (input.brake > 0.7 && controller.speed > 2) audio.brakeSkid();
+  }
+
+  // Live audio debug pill (SFX count, context state, volume, errors)
+  if (audio.ctx) {
+    hud.setAudioDebug(audio.getDebugInfo());
   }
 
   hud.setSpeed(controller.speedKmh, controller.gear);

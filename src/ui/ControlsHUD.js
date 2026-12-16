@@ -51,6 +51,7 @@ export class ControlsHUD {
               <span class="speedo-value" id="speedValue">0</span>
               <span class="speedo-unit">KM/H</span>
             </div>
+            <div class="audio-pill" id="audioDebug">SFX: 0/6 | Ctx: none | Vol: 0.00 | Err: none</div>
             <div class="speedo-track"><i id="speedFill"></i></div>
             <div class="gear-chip" id="gearChip"><span id="gearValue">N</span></div>
           </div>
@@ -114,6 +115,7 @@ export class ControlsHUD {
       speedo: this.root.querySelector('#speedo'),
       gearChip: this.root.querySelector('#gearChip'),
       gearValue: this.root.querySelector('#gearValue'),
+      audioDebug: this.root.querySelector('#audioDebug'),
       btnFs: this.root.querySelector('#btnFs'),
       btnCam: this.root.querySelector('#btnCam'),
       btnDoor: this.root.querySelector('#btnDoor'),
@@ -232,6 +234,12 @@ export class ControlsHUD {
       throttle: isOn('gas') ? 1 : 0,
       brake: isOn('brake') ? 1 : 0,
     };
+  }
+
+  /** Set the on-screen audio debug pill with live status. */
+  setAudioDebug(info) {
+    const { loaded, total, ctxState, masterGain, err } = info;
+    this._audioDebugEl.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Vol: ${+masterGain.toFixed(2)} | Err: ${err}`;
   }
 
   /**

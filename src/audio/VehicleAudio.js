@@ -30,42 +30,47 @@ export class VehicleAudio {
     this.enabled = false;
     this.ctx = null;
     this._resumeBound = false;
-
-    // each loop: { buffer, source (shared BufferSource), filter, gain, level }
-    this._loops = [];
+    this._loadPromise = null;
+    this._loadError = null;
+    this._loops = [];           // { buffer, source, filter, gain, share, isPlaying }
+    this._masterGain = null;
     this._doorGain = null;
     this._skidGain = null;
-
-    // current active level (0..1, used to fade loops in/out)
-    this._activeIndex = 0;
     this._lastGearShift = -1;
+    this._gearBlip = 0;
+    this._kmh = 0;
+    this._throttle = 0;
+    this._braking = false;
+    this._gear = 1;
   }
 
   /* ------------------------- lifecycle ------------------------- */
 
   setEnabled(on) {
     this.enabled = !!on;
-    if (this.ctx) {
-      const target = this.enabled ? this._computeLevel() : 0;
-      this._loops.forEach((l) => {
-        l.gain.gain.setTargetAtTime(target * l.share, this.ctx.currentTime, 0.25);
-      });
+    if (this.ctx && this._masterGain) {
+      this._masterGain.gain.setTargetAtTime(this.enabled ? 1 : 0, this.ctx.currentTime, 0.2);
     }
   }
 
-  /** Must be called from a user gesture (first tap/keydown). */
+  /** Must be called from a user gesture (first tap/keydown). Returns a promise that resolves when audio is ready. */
   async resume() {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') await this.ctx.resume();
-      return;
+      return this._loadPromise;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
+    if (!AC) return Promise.reject(new Error('Web Audio API not supported'));
     this.ctx = new AC();
 
-    // Decode all engine loop buffers
+    // Master gain for global volume / enable/disable
+    this._masterGain = this.ctx.createGain();
+    this._masterGain.gain.value = this.enabled ? 1 : 0;
+    this._masterGain.connect(this.ctx.destination);
+
+    // Decode all engine loop buffers and create looping sources
     const base = import.meta.env.BASE_URL;
-    await Promise.all(
+    this._loadPromise = Promise.all(
       ENGINE_LOOPS.map(async (def, i) => {
         const buf = await this._fetchAudioBuffer(base + def.url);
         const filter = this.ctx.createBiquadFilter();
@@ -73,12 +78,26 @@ export class VehicleAudio {
         filter.frequency.value = 3200;
         const gain = this.ctx.createGain();
         gain.gain.value = 0;
-        filter.connect(gain).connect(this.ctx.destination);
-        this._loops[i] = { buffer: buf, filter, gain, level: 0, share: 0 };
-      })
-    );
+        filter.connect(gain).connect(this._masterGain);
 
+        // Create looping source
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        src.loop = true;
+        src.connect(filter);
+        src.start(0);
+
+        this._loops[i] = { buffer: buf, source: src, filter, gain, share: 0, isPlaying: true };
+      })
+    ).catch(err => {
+      this._loadError = err;
+      console.error('[VehicleAudio] Failed to load engine loops:', err);
+      throw err;
+    });
+
+    await this._loadPromise;
     if (this.enabled) this._applyLevels();
+    return this._loadPromise;
   }
 
   /** Mobile browsers require a gesture before AudioContext runs. */
@@ -88,6 +107,16 @@ export class VehicleAudio {
     const bind = () => this.resume();
     window.addEventListener('pointerdown', bind, { once: true });
     window.addEventListener('keydown', bind, { once: true });
+    window.addEventListener('touchstart', bind, { once: true, passive: true });
+  }
+
+  /** Get debug info for on-screen display. */
+  getDebugInfo() {
+    const loaded = this._loops.filter(l => l?.buffer).length;
+    const ctxState = this.ctx ? this.ctx.state : 'none';
+    const masterGain = this._masterGain ? this._masterGain.gain.value : 0;
+    const err = this._loadError ? this._loadError.message : 'none';
+    return { loaded, total: ENGINE_LOOPS.length, ctxState, masterGain, err };
   }
 
   /* ------------------------- gear + RPM ------------------------- */
@@ -172,13 +201,8 @@ export class VehicleAudio {
 
   /* ------------------------- internals ------------------------- */
 
-  _computeLevel() {
-    if (!this.enabled) return 0;
-    return 0.9;
-  }
-
   _applyLevels() {
-    if (!this.ctx) return;
+    if (!this.ctx || !this._loops.length) return;
     const kmh = this._kmh ?? 0;
     const throttle = this._throttle ?? 0;
     const braking = this._braking ?? false;
