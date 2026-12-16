@@ -4,6 +4,7 @@ import { TestGround } from './world/TestGround.js';
 import { HiluxController } from './car/HiluxController.js';
 import { CameraRig } from './car/CameraRig.js';
 import { ControlsHUD } from './ui/ControlsHUD.js';
+import { VehicleAudio } from './audio/VehicleAudio.js';
 
 /* ------------------------------------------------------------------ *
  *  main.js — bootstraps renderer, scene, test ground, Hilux, cameras
@@ -44,6 +45,19 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 let controller = null;
 let cameraRig = null;
 
+const audio = new VehicleAudio();
+audio.initOnFirstGesture();
+
+const toggleFullscreen = () => {
+  if (document.fullscreenElement) {
+    if (document.exitFullscreen) document.exitFullscreen();
+    return;
+  }
+  const docEl = document.documentElement;
+  if (docEl.requestFullscreen) docEl.requestFullscreen();
+  else if (docEl.webkitRequestFullscreen) docEl.webkitRequestFullscreen();
+};
+
 const hud = new ControlsHUD({
   onCameraCycle: () => {
     if (!cameraRig) return;
@@ -54,7 +68,14 @@ const hud = new ControlsHUD({
     if (!controller) return;
     const open = controller.toggleDoors();
     hud.setDoorState(open);
+    audio.doorThud();
   },
+  onToggleFullscreen: toggleFullscreen,
+  onToggleSound: () => {
+    audio.setEnabled(!audio.enabled);
+    hud.setSoundEnabled(audio.enabled);
+  },
+  onHorn: () => audio.horn(),
 });
 
 controller = new HiluxController(scene);
@@ -62,6 +83,8 @@ cameraRig = new CameraRig(camera, renderer.domElement, controller);
 hud.setCameraMode(cameraRig.mode);
 hud.setDoorState(false);
 hud.setSpeed(0);
+hud.setSoundEnabled(false);
+hud.setHornAvailable(true);
 
 /* ----------------------------- resize ------------------------------ */
 function onResize() {
@@ -89,6 +112,12 @@ renderer.setAnimationLoop(() => {
   cameraRig.update(dt);
   ground.updateSunTarget(controller.position);
 
+  if (controller.ready) {
+    audio.setEngineSpeed(controller.speedKmh);
+    audio.setEngineActive(input.throttle > 0 || controller.speed > 0.35);
+    if (input.brake > 0 && controller.speed > 0.35) audio.brake();
+  }
+
   hud.setSpeed(controller.speedKmh);
   hud.setDoorState(controller.doorOpen);
 
@@ -103,7 +132,7 @@ controller
     hud.setLoading(null);
     // small debug surface, only when opened with ?debug
     if (new URLSearchParams(window.location.search).has('debug')) {
-      window.__hilux = { renderer, scene, camera, controller, ground, cameraRig, hud, THREE };
+      window.__hilux = { renderer, scene, camera, controller, ground, cameraRig, hud, THREE, audio };
     }
     window.dispatchEvent(new CustomEvent('hilux-ready'));
   })

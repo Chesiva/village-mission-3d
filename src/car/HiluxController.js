@@ -14,10 +14,13 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 const START_POSITION = new THREE.Vector3(0, 0, 30);
 
 const MAX_FORWARD_SPEED = 27; // m/s (~97 km/h)
-const MAX_REVERSE_SPEED = 8.5; // m/s (~31 km/h)
-const ENGINE_ACCEL = 9.5;
-const BRAKE_DECEL = 19.0;
-const REVERSE_ACCEL = 7.5;
+const MAX_REVERSE_SPEED = 25 / 3.6; // m/s (~25 km/h)
+// Progressive acceleration schedule: speed passes 20 -> 50 -> max
+const TARGET_LOW = 20 / 3.6; // 20 km/h plateau
+const TARGET_MID = 50 / 3.6; // 50 km/h plateau
+const APPROACH_TAU = 0.6; // seconds to track the target speed (progressive ramp)
+const REVERSE_THRESHOLD = 0.35; // m/s; above this, brake stops the car
+const SWITCH_EPS = 0.5; // m/s; deadband so the progressive schedule advances
 const MAX_STEER_LOW = 0.55; // radians at standstill
 const STEER_SPEED_FALLOFF = 0.62;
 
@@ -206,28 +209,32 @@ export class HiluxController {
     /* ---------------- longitudinal speed ---------------- */
     const prevSpeed = this.speed;
 
+    // Target speed derived from input:
+    //  - GAS  -> progressive schedule 0 -> 20 -> 50 -> MAX km/h
+    //  - BRAKE -> stops the car (moving forward) or, at standstill,
+    //              acts as reverse (classic mobile behaviour), max 25 km/h
+    //  - no input -> coast to a stop via drag
+    let targetSpeed = 0;
     if (throttle > 0) {
-      if (this.speed < -0.3) {
-        this.speed = Math.min(0, this.speed + BRAKE_DECEL * throttle * dt);
-      } else {
-        const ratio = clamp(this.speed / MAX_FORWARD_SPEED, 0, 1);
-        this.speed += throttle * (ENGINE_ACCEL - 5.8 * ratio) * dt;
-      }
+      // hysteresis so the schedule advances (0 -> 20 -> 50 -> max km/h)
+      if (this.speed < TARGET_LOW - SWITCH_EPS) targetSpeed = TARGET_LOW;
+      else if (this.speed < TARGET_MID - SWITCH_EPS) targetSpeed = TARGET_MID;
+      else targetSpeed = MAX_FORWARD_SPEED;
+    } else if (brake > 0) {
+      if (this.speed > REVERSE_THRESHOLD) targetSpeed = 0; // brake stops forward motion
+      else targetSpeed = -MAX_REVERSE_SPEED; // at standstill (or reversing) brake acts as reverse
     }
-    if (brake > 0) {
-      if (this.speed > 0.35) {
-        this.speed -= brake * BRAKE_DECEL * dt;
-      } else {
-        this.speed -= brake * REVERSE_ACCEL * dt;
-      }
-    }
-    if (throttle === 0 && brake === 0) {
+
+    if (throttle > 0 || brake > 0) {
+      // ease toward the target (progressive ramp, tau = APPROACH_TAU)
+      const k = 1 - Math.exp(-dt / APPROACH_TAU);
+      this.speed += (targetSpeed - this.speed) * k;
+    } else {
+      // coasting: natural drag decay
       const drag = 1.4 + 0.035 * this.speed * this.speed;
       const dec = Math.min(Math.abs(this.speed), drag * dt);
       this.speed -= Math.sign(this.speed) * dec;
-    } else if (throttle > 0 && this.speed > 0) {
-      // rolling / air drag while accelerating
-      this.speed -= (0.35 + 0.02 * this.speed) * dt;
+      if (Math.abs(this.speed) < 0.02) this.speed = 0;
     }
     this.speed = clamp(this.speed, -MAX_REVERSE_SPEED, MAX_FORWARD_SPEED);
     if (Math.abs(this.speed) < 0.02 && throttle === 0 && brake === 0) this.speed = 0;

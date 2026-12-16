@@ -19,9 +19,12 @@ const KEY_MAP = {
 };
 
 export class ControlsHUD {
-  constructor({ onCameraCycle, onDoorToggle } = {}) {
+  constructor({ onCameraCycle, onDoorToggle, onToggleFullscreen, onToggleSound, onHorn } = {}) {
     this.onCameraCycle = onCameraCycle ?? (() => {});
     this.onDoorToggle = onDoorToggle ?? (() => {});
+    this.onToggleSound = onToggleSound ?? (() => {});
+    this.onHorn = onHorn ?? (() => {});
+    this.onToggleFullscreen = onToggleFullscreen ?? (() => {});
 
     this.keyActive = { gas: false, brake: false, left: false, right: false };
     this.touchActive = { gas: false, brake: false, left: false, right: false };
@@ -54,6 +57,17 @@ export class ControlsHUD {
           </div>
 
           <div class="top-actions">
+            <button type="button" class="pill-btn" id="btnFs" aria-label="Toggle full screen">
+              <span class="pill-label">FS</span>
+              <small>Screen</small>
+            </button>
+            <button type="button" class="pill-btn" id="btnSnd" aria-label="Toggle engine audio">
+              <span class="pill-label">SND</span>
+              <small id="sndLabel">Off</small>
+            </button>
+            <button type="button" class="pill-btn" id="btnHorn" aria-label="Honk">
+              <span class="pill-label">HORN</span>
+            </button>
             <button type="button" class="pill-btn" id="btnCam" aria-label="Change camera">
               <span class="pill-label">CAM</span>
               <small id="camModeLabel">Chase</small>
@@ -106,6 +120,10 @@ export class ControlsHUD {
       speedValue: this.root.querySelector('#speedValue'),
       speedFill: this.root.querySelector('#speedFill'),
       speedo: this.root.querySelector('#speedo'),
+      btnFs: this.root.querySelector('#btnFs'),
+      btnSnd: this.root.querySelector('#btnSnd'),
+      sndLabel: this.root.querySelector('#sndLabel'),
+      btnHorn: this.root.querySelector('#btnHorn'),
       btnCam: this.root.querySelector('#btnCam'),
       btnDoor: this.root.querySelector('#btnDoor'),
       camModeLabel: this.root.querySelector('#camModeLabel'),
@@ -153,6 +171,18 @@ export class ControlsHUD {
     }
 
     // toggle buttons
+    this.el.btnFs.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.onToggleFullscreen();
+    });
+    this.el.btnSnd.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.onToggleSound?.();
+    });
+    this.el.btnHorn.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.onHorn?.();
+    });
     this.el.btnCam.addEventListener('click', (e) => {
       e.preventDefault();
       this.onCameraCycle();
@@ -234,6 +264,15 @@ export class ControlsHUD {
 
   setCameraMode(mode) {
     this.el.camModeLabel.textContent = mode;
+  }
+
+  setSoundEnabled(on) {
+    this.el.btnSnd.classList.toggle('on', on);
+    this.el.sndLabel.textContent = on ? 'On' : 'Off';
+  }
+
+  setHornAvailable(avail) {
+    this.el.btnHorn.style.display = avail ? '' : 'none';
   }
 
   setDoorState(open) {
