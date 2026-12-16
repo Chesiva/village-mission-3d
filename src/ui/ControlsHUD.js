@@ -239,7 +239,7 @@ export class ControlsHUD {
   /** Set the on-screen audio debug pill with live status. */
   setAudioDebug(info) {
     const { loaded, total, ctxState, masterGain, err } = info;
-    this._audioDebugEl.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Vol: ${+masterGain.toFixed(2)} | Err: ${err}`;
+    this.el.audioDebug.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Vol: ${+masterGain.toFixed(2)} | Err: ${err}`;
   }
 
   /**

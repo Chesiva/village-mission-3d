@@ -90,8 +90,7 @@ export class HiluxController {
 
   /* ----------------------------- loading ----------------------------- */
 
-  async load(onProgress) {
-    // three r187 DRACOLoader resolves its bundled WASM decoder automatically
+  async load(onProgress, { maxRetries = 2 } = {}) {
     // three r187 DRACOLoader resolves its bundled WASM decoder files
     // automatically (Vite fingerprints them into the bundle). An explicit
     // path can still be passed in options, e.g. for a self-hosted decoder.
@@ -99,9 +98,24 @@ export class HiluxController {
     if (this.options?.dracoPath) draco.setDecoderPath(this.options.dracoPath);
     const loader = new GLTFLoader().setDRACOLoader(draco);
 
-    const gltf = await loader.loadAsync(this.modelUrl, (ev) => {
-      if (onProgress && ev.total) onProgress(clamp(ev.loaded / ev.total, 0, 1));
-    });
+    let lastErr;
+    let gltf;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) onProgress?.(0.05 * attempt); // show retry progress
+      try {
+        gltf = await loader.loadAsync(this.modelUrl, (ev) => {
+          if (onProgress && ev.total) onProgress(clamp(ev.loaded / ev.total, 0, 1));
+        });
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        gltf = null;
+        console.warn(`[Hilux] model load attempt ${attempt + 1} failed:`, err?.message);
+      }
+    }
+    if (lastErr) throw lastErr;
+
     const model = gltf.scene;
     model.updateMatrixWorld(true);
 

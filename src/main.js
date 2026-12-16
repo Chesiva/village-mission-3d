@@ -45,19 +45,30 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 let controller = null;
 let cameraRig = null;
 
-const audio = new VehicleAudio();
-// Auto-enable the engine on the very first control input (GAS / BRAKE / steer).
-// AudioContext itself is resumed lazily by initOnFirstGesture() on the next
-// real pointer/key event that reaches the browser's gesture gate.
-audio.initOnFirstGesture();
-audio.setEnabled(true);
+/* ------------------------- audio (never blocks the app) ------------------ */
 
-const onFirstDriveInput = (input) => {
-  if (audio._driveArmed) return;
-  if (input.throttle > 0 || input.brake > 0 || input.steer !== 0) {
-    audio._driveArmed = true;
+/**
+ * Build the audio engine lazily, and swallow every failure: audio must not
+ * break driving, the camera or the HUD. All audio calls in the main loop are
+ * guarded by `if (audio)`.
+ */
+function createAudio() {
+  try {
+    const audio = new VehicleAudio();
+    audio.initOnFirstGesture();
+    audio.setEnabled(true);
+    // Watch the load promise so failures end up in the debug pill instead of
+    // a silent "SFX: 0/6 | Ctx: none" state.
+    audio.getDebugInfo(); // warm the getter
+    if (audio.ctx) audio.ctx.resume().catch((e) => console.warn('[audio] resume failed', e));
+    return audio;
+  } catch (e) {
+    console.warn('[audio] init failed – driving continues without sound', e);
+    return null;
   }
-};
+}
+
+const audio = createAudio();
 
 const toggleFullscreen = () => {
   if (document.fullscreenElement) {
@@ -79,7 +90,7 @@ const hud = new ControlsHUD({
     if (!controller) return;
     const open = controller.toggleDoors();
     hud.setDoorState(open);
-    audio.doorThud();
+    if (audio) audio.doorThud();
   },
   onToggleFullscreen: toggleFullscreen,
 });
@@ -112,7 +123,6 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(Math.max(timer.getDelta(), 0), 0.05);
 
   const input = hud.getInput();
-  onFirstDriveInput(input);
   controller.update(dt, input, ground);
   cameraRig.update(dt);
   ground.updateSunTarget(controller.position);
@@ -120,15 +130,15 @@ renderer.setAnimationLoop(() => {
   if (controller.ready) {
     // Simulated 5-speed gearbox: gear 1..5 from speed, N/R at standstill
     const gear = controller.gear;
-    audio.update(dt);
-    audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0, gear);
-    if (input.brake > 0.7 && controller.speed > 2) audio.brakeSkid();
+    if (audio) {
+      audio.update(dt);
+      audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0, gear);
+      if (input.brake > 0.7 && controller.speed > 2) audio.brakeSkid();
+    }
   }
 
   // Live audio debug pill (SFX count, context state, volume, errors)
-  if (audio.ctx) {
-    hud.setAudioDebug(audio.getDebugInfo());
-  }
+  if (audio) hud.setAudioDebug(audio.getDebugInfo());
 
   hud.setSpeed(controller.speedKmh, controller.gear);
   hud.setDoorState(controller.doorOpen);

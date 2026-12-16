@@ -191,6 +191,19 @@ body {
   transition: background 0.2s, border-color 0.2s, color 0.2s;
 }
 
+/* ------------------------------ audio debug pill ------------------------------ */
+.audio-pill {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: rgba(255, 255, 255, 0.55);
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .gear-chip.drive {
   background: rgba(255, 138, 42, 0.28);
   border-color: rgba(255, 138, 42, 0.7);
