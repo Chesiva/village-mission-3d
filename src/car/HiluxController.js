@@ -323,7 +323,15 @@ export class HiluxController {
   _applyDoorPose(t) {
     const eased = t * t * (3 - 2 * t); // smooth ease-in / ease-out
     this.doorEased = eased;
-    if (this.doors.fl) this.doors.fl.rotation.y = -DOOR_OPEN_ANGLE * eased;
+    // The four door nodes hinge on the side edges; left doors (x < 0)
+    // swing outward to -X, right doors swing outward to +X.
+    for (const key of ['fl', 'fr', 'rl', 'rr']) {
+      const door = this.doors[key];
+      if (door) {
+        const sign = door.position.x < 0 ? -1 : 1;
+        door.rotation.y = sign * DOOR_OPEN_ANGLE * eased;
+      }
+    }
     if (this.tailgate) this.tailgate.rotation.x = TAILGATE_OPEN_ANGLE * eased;
   }
 }
