@@ -118,7 +118,8 @@ function normalCanvasFromHeights(heights, size, strength) {
  * Build a Color + Normal + Roughness texture set.
  * `sample(u, v, x, y)` returns { h: 0..1, c: [r,g,b] 0..255, r: 0..1 }.
  */
-function buildPBRSet({ size, sample, normalStrength = 3.2, anisotropy = 8, afterColor }) {
+function buildPBRSet(spec) {
+  const { size, sample, normalStrength = 3.2, anisotropy = 8, afterColor } = spec;
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = colorCanvas.height = size;
   const colorCtx = colorCanvas.getContext('2d');
@@ -153,6 +154,7 @@ function buildPBRSet({ size, sample, normalStrength = 3.2, anisotropy = 8, after
   colorCtx.putImageData(colorImg, 0, 0);
   roughCtx.putImageData(roughImg, 0, 0);
   if (afterColor) afterColor(colorCtx, size);
+  if (spec.afterRoughness) spec.afterRoughness(roughCtx, size);
 
   const normalCanvas = normalCanvasFromHeights(heights, size, normalStrength);
   return {
@@ -224,6 +226,37 @@ function makeAsphalt(anisotropy) {
         ctx.fillStyle = rnd() > 0.5 ? 'rgba(200,198,190,0.16)' : 'rgba(8,9,10,0.24)';
         const sz = 0.5 + rnd() * 1.1;
         ctx.fillRect(x, y, sz, sz);
+      }
+    },
+    // Step 4: tire-wear tracks + specular sheen (polished darker strip).
+    afterRoughness: (ctx, s) => {
+      const rnd = mulberry32(777);
+      // Two tire tracks (slightly wider, slightly smoother = darker under sun).
+      for (const cx of [0.34, 0.66]) {
+        const x0 = cx * s;
+        const grad = ctx.createLinearGradient(x0 - 34, 0, x0 + 34, 0);
+        grad.addColorStop(0, 'rgba(255,255,255,0)');
+        grad.addColorStop(0.25, 'rgba(232,232,232,0.42)');
+        grad.addColorStop(0.5, 'rgba(244,244,244,0.55)');
+        grad.addColorStop(0.75, 'rgba(232,232,232,0.42)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.globalCompositeOperation = 'lighten';
+        ctx.fillStyle = grad;
+        ctx.fillRect(x0 - 34, 0, 68, s);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+      // Worn patch clusters.
+      for (let i = 0; i < 24; i++) {
+        const x = rnd() * s;
+        const y = rnd() * s;
+        const rad = 18 + rnd() * 32;
+        const g = ctx.createRadialGradient(x, y, 0, x, y, rad);
+        g.addColorStop(0, 'rgba(250,250,250,0.28)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.globalCompositeOperation = 'lighten';
+        ctx.fillStyle = g;
+        ctx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+        ctx.globalCompositeOperation = 'source-over';
       }
     },
   });

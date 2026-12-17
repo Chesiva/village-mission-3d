@@ -22,6 +22,8 @@ const MODEL_FILES = {
   village_house: 'models/village_house.glb',
   coconut_palm: 'models/coconut_palm.glb',
   palmyra_palm: 'models/palmyra_palm.glb',
+  banyan_tree: 'models/banyan_tree.glb',
+  banana_plant: 'models/banana_plant.glb',
 };
 
 // Landmarks are specified as distance along the road from the Hilux start
@@ -60,12 +62,16 @@ const POLE_COUNT = 42;
 const POLE_LAT = -9.0;
 const POLE_XS = [-0.82, 0.0, 0.82];
 const WIRE_ATTACH_Y = 7.78;
-const COCONUT_TARGET = 54;
-const PALMYRA_TARGET = 46;
-const PADDY_COLS = 6;
-const PADDY_ROWS = 4;
-const GRASS_TARGET = 3200;
-const BUSH_TARGET = 350;
+const COCONUT_TARGET = 48;
+const PALMYRA_TARGET = 40;
+const BANYAN_TARGET = 22;     // big canopy trees along the road
+const BANANA_TARGET = 90;     // roadside banana plants (tropical accent)
+const PADDY_COLS = 8;         // 4x denser paddy tufts
+const PADDY_ROWS = 6;
+const GRASS_TARGET = 4600;    // dense roadside wild grass
+const BUSH_TARGET = 520;
+const FERN_TARGET = 480;      // fern clusters at the dirt shoulder edge
+const PADDY_BASE_SCALE = 0.98;
 
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -116,7 +122,8 @@ export class VillageEnvironment {
     this.instancedMeshes = {};
     this.counts = {
       paddyTufts: 0, roadsideGrass: 0, roadsideBushes: 0,
-      coconutPalms: 0, palmyraPalms: 0, trees: 0,
+      ferns: 0,
+      coconutPalms: 0, palmyraPalms: 0, banyanTrees: 0, bananaPlants: 0, trees: 0,
       poles: 0, wires: 0, wireSpans: 0,
       teaStalls: 0, houses: 0, milestones: 0, landmarks: 0,
     };
@@ -183,10 +190,13 @@ export class VillageEnvironment {
     this._buildPowerLines();
     onProgress?.(0.84);
     this._buildTrees();
+    this._buildBanyan();
+    this._buildBanana();
     onProgress?.(0.9);
     this.textures = createFoliageTextures(this.renderer);
     this._initFoliageMaterials();
     this._buildPaddyTufts();
+    this._buildFerns();
     onProgress?.(0.96);
     this._buildRoadsideFoliage();
     onProgress?.(1);
@@ -863,7 +873,206 @@ export class VillageEnvironment {
     }
     this.counts.coconutPalms = byType.coconut.length;
     this.counts.palmyraPalms = byType.palmyra.length;
-    this.counts.trees = list.length;
+    this.counts.trees = list.length; // palms only; banyan/banana are added later
+  }
+
+  /* ----------------------- canopy banyan trees ----------------------- */
+
+  _buildBanyan() {
+    // 22 big banyan trees give broad shade; their leaf shadows fall across
+    // the road (they sit lat 10–16 m, trunks on the grassy verge).
+    const rand = this.rand;
+    const L = this._roadLength;
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    const placements = [];
+    let guard = 0;
+    while (placements.length < BANYAN_TARGET && guard++ < 6000) {
+      const ds = rand() * L;
+      const side = rand() < 0.5 ? 1 : -1;
+      const lat = 10.5 + rand() * 5.5;
+      const p = this._placeAlong(ds, lat, side);
+      const { x, z } = p;
+      if (Math.hypot(x, z) > 322) continue;
+      const nr = this.ground._nearestRoad(x, z);
+      if (!nr || nr.dist < 10.4 || nr.dist > 16.5) continue;
+      if (this._inCollider(x, z, 3.4)) continue;
+      if (this._inPaddy(x, z, 1.2)) continue;
+      if (this._nearTree(x, z, 4.2)) continue;
+      const gy = this._terrainVisualY(x, z);
+      const scale = 0.82 + rand() * 0.5;
+      const yaw = rand() * Math.PI * 2;
+      const bBaseY = gy - 0.10;
+      const rec = {
+        type: 'banyan', x, z, ds, side, lat, groundY: gy, baseY: bBaseY,
+        footY: bBaseY - 0.12 * scale, terrY: gy,
+        scale, scaleY: scale * (0.9 + rand() * 0.24),
+        yaw, tiltX: (rand() - 0.5) * 0.07, tiltZ: (rand() - 0.5) * 0.07,
+        tint: [0.84 + rand() * 0.2, 0.9 + rand() * 0.18, 0.76 + rand() * 0.18],
+      };
+      placements.push(rec);
+      // Register immediately so subsequent placements (and banana) respect spacing.
+      this.trees.push({ ...rec, index: this.trees.length });
+      this.colliders.push({
+        kind: 'circle', type: 'tree', treeType: 'banyan',
+        id: `banyan_${this.trees.length - 1}`, x: rec.x, z: rec.z,
+        r: 0.6 * rec.scale + 0.2, y: rec.baseY,
+      });
+    }
+
+    // One InstancedMesh per GLB material, exactly like _buildTrees.
+    const parts = this._treeGeometries(this.templates.banyan_tree);
+    for (const part of parts) {
+      const mesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
+      mesh.name = `VillageBanyan_${part.matName}`;
+      mesh.castShadow = !part.isLeaf;
+      mesh.receiveShadow = true;
+      for (let i = 0; i < placements.length; i++) {
+        const t = placements[i];
+        dummy.position.set(t.x, t.baseY, t.z);
+        dummy.rotation.set(t.tiltX, t.yaw, t.tiltZ, 'YXZ');
+        dummy.scale.set(t.scale, t.scaleY, t.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        if (part.isLeaf) {
+          color.setRGB(t.tint[0], t.tint[1], t.tint[2]);
+        } else {
+          const k = 0.9 + 0.14 * ((i * 29) % 13) / 13;
+          color.setRGB(k, k * 0.98, k * 0.94);
+        }
+        mesh.setColorAt(i, color);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere?.();
+      this.group.add(mesh);
+      this.instancedMeshes[mesh.name] = mesh;
+    }
+    this.counts.banyanTrees = placements.length;
+  }
+
+  /* -------------------------- banana plants -------------------------- */
+
+  _buildBanana() {
+    const rand = this.rand;
+    const L = this._roadLength;
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    const placements = [];
+    let guard = 0;
+    while (placements.length < BANANA_TARGET && guard++ < 6000) {
+      const ds = rand() * L;
+      const side = rand() < 0.5 ? 1 : -1;
+      const lat = 9.0 + rand() * 5.0;
+      const p = this._placeAlong(ds, lat, side);
+      const { x, z } = p;
+      if (Math.hypot(x, z) > 330) continue;
+      const nr = this.ground._nearestRoad(x, z);
+      if (!nr || nr.dist < 9.2 || nr.dist > 15.8) continue;
+      if (this._inCollider(x, z, 1.7)) continue;
+      if (this._inPaddy(x, z, 0.8)) continue;
+      if (this._nearTree(x, z, 1.9)) continue;
+      const gy = this._terrainVisualY(x, z);
+      const scale = 0.7 + rand() * 0.55;
+      const rec = {
+        type: 'banana', x, z, ds, side, lat, groundY: gy, baseY: gy - 0.04,
+        footY: gy - 0.04 * scale, terrY: gy, scale, scaleY: scale * (0.86 + rand() * 0.3),
+        yaw: rand() * Math.PI * 2, tiltX: (rand() - 0.5) * 0.16, tiltZ: (rand() - 0.5) * 0.16,
+        tint: [0.86 + rand() * 0.18, 0.9 + rand() * 0.16, 0.72 + rand() * 0.18],
+      };
+      placements.push(rec);
+      this.trees.push({ ...rec, index: this.trees.length });
+      this.colliders.push({
+        kind: 'circle', type: 'tree', treeType: 'banana',
+        id: `banana_${this.trees.length - 1}`, x: rec.x, z: rec.z,
+        r: 0.42 * rec.scale + 0.12, y: rec.baseY,
+      });
+    }
+
+    const parts = this._treeGeometries(this.templates.banana_plant);
+    for (const part of parts) {
+      const mesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
+      mesh.name = `VillageBanana_${part.matName}`;
+      mesh.castShadow = !part.isLeaf;
+      mesh.receiveShadow = true;
+      for (let i = 0; i < placements.length; i++) {
+        const t = placements[i];
+        dummy.position.set(t.x, t.baseY, t.z);
+        dummy.rotation.set(t.tiltX, t.yaw, t.tiltZ, 'YXZ');
+        dummy.scale.set(t.scale, t.scaleY, t.scale);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        if (part.isLeaf) color.setRGB(t.tint[0], t.tint[1], t.tint[2]);
+        else {
+          const k = 0.88 + 0.14 * ((i * 31) % 17) / 17;
+          color.setRGB(k, k * 0.99, k * 0.95);
+        }
+        mesh.setColorAt(i, color);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere?.();
+      this.group.add(mesh);
+      this.instancedMeshes[mesh.name] = mesh;
+    }
+    this.counts.bananaPlants = placements.length;
+  }
+
+  /* -------------------------- fern clusters -------------------------- */
+
+  _buildFerns() {
+    // Dense fern clusters at the dirt-shoulder edge: alpha-cutout fronds
+    // from a dedicated texture (procedural — a fan of tapered blades).
+    const rand = this.rand;
+    const L = this._roadLength;
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    const placements = [];
+    let guard = 0;
+    while (placements.length < FERN_TARGET && guard++ < 9000) {
+      const ds = rand() * L;
+      const side = rand() < 0.5 ? 1 : -1;
+      const lat = 7.4 + rand() * 3.2;
+      const p = this._placeAlong(ds, lat, side);
+      const { x, z } = p;
+      if (Math.hypot(x, z) > 336) continue;
+      const nr = this.ground._nearestRoad(x, z);
+      if (!nr || nr.dist < 7.4 || nr.dist > 11.0) continue;
+      if (this._inCollider(x, z, 0.45)) continue;
+      if (this._inPaddy(x, z, 0.4)) continue;
+      if (this._nearTree(x, z, 0.8)) continue;
+      const gy = this._terrainVisualY(x, z);
+      const scale = 0.6 + rand() * 0.55;
+      placements.push({
+        x, z, y: gy - 0.015, groundY: gy, terrainY: gy, scale,
+        scaleY: scale * (0.82 + rand() * 0.5), yaw: rand() * Math.PI * 2,
+        tiltX: (rand() - 0.5) * 0.14, tiltZ: (rand() - 0.5) * 0.14,
+        color: [0.7 + rand() * 0.3, 0.86 + rand() * 0.2, 0.58 + rand() * 0.26],
+      });
+    }
+    const geo = makeCrossCardGeometry(1.15, 0.72, 3);
+    const mat = this.material.fern;
+    const mesh = new THREE.InstancedMesh(geo, mat, placements.length);
+    mesh.name = 'VillageFerns';
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    for (let i = 0; i < placements.length; i++) {
+      const t = placements[i];
+      dummy.position.set(t.x, t.y, t.z);
+      dummy.rotation.set(t.tiltX, t.yaw, t.tiltZ, 'YXZ');
+      dummy.scale.set(t.scale, t.scaleY, t.scale);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      color.setRGB(t.color[0], t.color[1], t.color[2]);
+      mesh.setColorAt(i, color);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere?.();
+    this.group.add(mesh);
+    this.instancedMeshes.fern = mesh;
+    this.ferns = placements;
+    this.counts.ferns = placements.length;
   }
 
   /* ------------------------- paddy & roadside ------------------------ */
@@ -877,6 +1086,7 @@ export class VillageEnvironment {
     this.material.paddy = make(t.paddyTuft, 0.42, { envMapIntensity: 0.25 });
     this.material.wildGrass = make(t.wildGrass, 0.4, { envMapIntensity: 0.3 });
     this.material.bush = make(t.bush, 0.42, { envMapIntensity: 0.28 });
+    this.material.fern = make(t.fern, 0.38, { envMapIntensity: 0.3 });
   }
 
   _buildPaddyTufts() {
@@ -1093,9 +1303,12 @@ export class VillageEnvironment {
         paddyTufts: im.paddyTufts?.count ?? 0,
         roadsideGrass: im.roadsideGrass?.count ?? 0,
         roadsideBushes: im.roadsideBushes?.count ?? 0,
+        fern: im.fern?.count ?? 0,
         powerPoles: im.powerPoles?.count ?? 0,
         coconutMeshes: Object.keys(im).filter((k) => k.startsWith('VillageCoconutPalm')).map((k) => [k, im[k].count]),
         palmyraMeshes: Object.keys(im).filter((k) => k.startsWith('VillagePalmyraPalm')).map((k) => [k, im[k].count]),
+        banyanMeshes: Object.keys(im).filter((k) => k.startsWith('VillageBanyan')).map((k) => [k, im[k].count]),
+        bananaMeshes: Object.keys(im).filter((k) => k.startsWith('VillageBanana')).map((k) => [k, im[k].count]),
       },
       templateTriangles: Object.fromEntries(Object.entries(this.templates).map(([k, v]) => [k, v.userData.modelTriangles || 0])),
     };

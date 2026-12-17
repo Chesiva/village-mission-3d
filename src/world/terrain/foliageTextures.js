@@ -237,12 +237,77 @@ function makeBushTexture(maxAniso) {
   return makeTexture(c, maxAniso);
 }
 
+function makeFernTexture(maxAniso) {
+  const S = 256;
+  const c = canvasOf(S);
+  const ctx = c.getContext('2d');
+  let a = 6119;
+  const rnd = () => { a = (a * 1103515245 + 12345) >>> 0; return (a >>> 8) / 16777216; };
+  ctx.clearRect(0, 0, S, S);
+  // A cluster of 9 arching fronds, each with pinnate leaflets.
+  const fronds = 9;
+  for (let f = 0; f < fronds; f++) {
+    const baseAng = -Math.PI / 2 + (f / (fronds - 1) - 0.5) * 1.9; // fan across the top
+    const bx = S * 0.5 + (rnd() - 0.5) * 14;
+    const by = S - 4;
+    const len = 118 + rnd() * 34;
+    const tipX = bx + Math.cos(baseAng) * len + (rnd() - 0.5) * 30;
+    const tipY = by + Math.sin(baseAng) * len;
+    const archX = bx + Math.cos(baseAng) * len * 0.55 + (rnd() - 0.5) * 46;
+    const archY = by + Math.sin(baseAng) * len * 0.78;
+    // rachis
+    const hue = 96 + rnd() * 26;
+    const light = 30 + rnd() * 12;
+    ctx.strokeStyle = `hsl(${hue - 8}, 38%, ${light}%)`;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(bx, by);
+    ctx.quadraticCurveTo(archX, archY, tipX, tipY);
+    ctx.stroke();
+    // leaflets along the rachis
+    const n = 11;
+    for (let i = 1; i <= n; i++) {
+      const t = i / (n + 1);
+      const u = 1 - t;
+      const rx = u * u * bx + 2 * u * t * archX + t * t * tipX;
+      const ry = u * u * by + 2 * u * t * archY + t * t * tipY;
+      const rx2 = u * u * bx + 2 * u * (t + 0.035) * archX + (t + 0.035) ** 2 * tipX;
+      const ry2 = u * u * by + 2 * u * (t + 0.035) * archY + (t + 0.035) ** 2 * tipY;
+      const tx = -(ry2 - ry);
+      const ty = rx2 - rx;
+      const tl = Math.hypot(tx, ty) || 1;
+      const nx = tx / tl, ny = ty / tl;
+      const leafLen = 15 * (1 - t * 0.72) + rnd() * 5;
+      const l1 = `hsl(${hue}, ${44 + rnd() * 16}%, ${light + 12 + rnd() * 10}%)`;
+      const l2 = `hsl(${hue + 8}, ${40 + rnd() * 14}%, ${light + 4 + rnd() * 8}%)`;
+      ctx.fillStyle = rnd() > 0.5 ? l1 : l2;
+      for (const sgn of [1, -1]) {
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.quadraticCurveTo(
+          rx + nx * leafLen * 0.6 * sgn + ny * 2,
+          ry + ny * leafLen * 0.6 * sgn - nx * 2,
+          rx + nx * leafLen * sgn,
+          ry + ny * leafLen * sgn,
+        );
+        ctx.quadraticCurveTo(
+          rx + nx * leafLen * 0.5 * sgn,
+          ry + ny * leafLen * 0.5 * sgn,
+          rx, ry);
+        ctx.fill();
+      }
+    }
+  }
+  return makeTexture(c, maxAniso);
+}
+
 export function createFoliageTextures(renderer) {
   const maxAniso = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() ?? 8);
   return {
     paddyTuft: makePaddyTuftTexture(maxAniso),
     wildGrass: makeWildGrassTexture(maxAniso),
     bush: makeBushTexture(maxAniso),
+    fern: makeFernTexture(maxAniso),
   };
 }
 

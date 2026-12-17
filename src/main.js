@@ -7,6 +7,8 @@ import { CameraRig } from './car/CameraRig.js';
 import { ControlsHUD } from './ui/ControlsHUD.js';
 import { VehicleAudio } from './audio/VehicleAudio.js';
 import { DustTrail } from './fx/DustTrail.js';
+import { ContactShadow } from './fx/ContactShadow.js';
+import { VillagePostProcess } from './render/VillagePostProcess.js';
 
 /* ------------------------------------------------------------------ *
  *  main.js — bootstraps renderer, village terrain, Hilux, cameras
@@ -39,7 +41,7 @@ renderer.setPixelRatio(preferredPixelRatio());
 // CSS owns the display size (100vw × 100dvh); Three owns only the buffer size.
 renderer.setSize(initialViewport.width, initialViewport.height, false);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.5;
+renderer.toneMappingExposure = 0.62; // golden hour: readable road & paint without blowing highlights
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 app.appendChild(renderer.domElement);
 
@@ -133,6 +135,11 @@ controller.setPose(startPose.x, startPose.z, startPose.yaw, ground);
 cameraRig = new CameraRig(camera, renderer.domElement, controller);
 const dust = new DustTrail(scene);
 const environment = new VillageEnvironment(scene, renderer, ground);
+// Cinematic post-processing: speed-driven radial motion blur + subtle bloom +
+// vignette. The renderer switches to rendering through the composer below.
+const post = new VillagePostProcess(renderer, scene, camera, null, ground);
+// Soft dark disc under the Hilux body so it reads heavy on the tar.
+const contactShadow = new ContactShadow(scene, controller);
 // Obstacles (buildings, milestones, poles, tree trunks) are resolved by the
 // Hilux physics every frame; the array is filled as the environment loads.
 ground.colliders = environment.colliders;
@@ -151,6 +158,7 @@ function resizeRenderer() {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(preferredPixelRatio());
   renderer.setSize(width, height, false);
+  post?.resize();
 }
 
 function scheduleResize() {
@@ -203,7 +211,9 @@ renderer.setAnimationLoop(() => {
   hud.setSpeed(controller.speedKmh, controller.gear);
   hud.setDoorState(controller.doorOpen);
 
-  renderer.render(scene, camera);
+  contactShadow.update(ground);
+  post.update(dt);
+  post.render();
 });
 
 /* --------------------------- asset loading -------------------------- */
@@ -215,8 +225,9 @@ Promise.all([
   .then(() => {
     hud.setLoading(null);
     // small debug surface, only when opened with ?debug
+    post.controller = controller;
     if (new URLSearchParams(window.location.search).has('debug')) {
-      window.__hilux = { renderer, scene, camera, controller, ground, environment, cameraRig, hud, THREE, audio, dust };
+      window.__hilux = { renderer, scene, camera, controller, ground, environment, cameraRig, hud, THREE, audio, dust, post, contactShadow };
     }
     window.dispatchEvent(new CustomEvent('hilux-ready'));
   })

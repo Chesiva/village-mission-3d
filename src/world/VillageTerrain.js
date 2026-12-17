@@ -24,7 +24,7 @@ const ASPHALT_TILE = 7;
 const DIRT_TILE = 3.5;
 const GRASS_TILE = 14;
 const PADDY_TILE = 4;
-const FOG_COLOR = 0xc2d3b8;
+const FOG_COLOR = 0xe8d2a8; // warm golden-hour horizon (fog matches sky base)
 
 const ROAD_CONTROL = [
   [0, 270], [-130, 245], [-240, 150], [-290, 25], [-265, -110],
@@ -65,19 +65,23 @@ export class VillageTerrain {
   /* ============================ sky & light ============================ */
 
   _initSky() {
-    const elevation = 25;
-    const azimuth = 205;
+    // Golden-hour tropical sky: low sun (18°), warm Mie scattering.
+    const elevation = 18;
+    const azimuth = 210;
     const phi = THREE.MathUtils.degToRad(90 - elevation);
     const theta = THREE.MathUtils.degToRad(azimuth);
     this.sunDir = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
+    this.sunElevation = elevation;
+    this.sunAzimuth = azimuth;
 
     const sky = new Sky();
     sky.scale.setScalar(1800);
+    sky.name = 'VillageSky';
     const u = sky.material.uniforms;
-    u.turbidity.value = 4.4;
-    u.rayleigh.value = 1.35;
-    u.mieCoefficient.value = 0.0042;
-    u.mieDirectionalG.value = 0.82;
+    u.turbidity.value = 5.2;
+    u.rayleigh.value = 1.4;
+    u.mieCoefficient.value = 0.011;
+    u.mieDirectionalG.value = 0.86;
     u.sunPosition.value.copy(this.sunDir);
     this.scene.add(sky);
 
@@ -85,10 +89,10 @@ export class VillageTerrain {
     const envSky = new Sky();
     envSky.scale.setScalar(600);
     const eu = envSky.material.uniforms;
-    eu.turbidity.value = 4.4;
-    eu.rayleigh.value = 1.35;
-    eu.mieCoefficient.value = 0.0042;
-    eu.mieDirectionalG.value = 0.82;
+    eu.turbidity.value = 5.2;
+    eu.rayleigh.value = 1.4;
+    eu.mieCoefficient.value = 0.011;
+    eu.mieDirectionalG.value = 0.86;
     eu.sunPosition.value.copy(this.sunDir);
     envScene.add(envSky);
 
@@ -96,7 +100,7 @@ export class VillageTerrain {
     pmrem.compileEquirectangularShader?.();
     const envRT = pmrem.fromScene(envScene, 0, 0.1, 1000);
     this.scene.environment = envRT.texture;
-    this.scene.environmentIntensity = 0.62;
+    this.scene.environmentIntensity = 0.34; // sky reflections subtle, not blown out
     this.envRenderTarget = envRT;
     pmrem.dispose();
     envSky.geometry.dispose();
@@ -106,10 +110,15 @@ export class VillageTerrain {
   }
 
   _initLights() {
-    const hemi = new THREE.HemisphereLight(0xd2e7ff, 0x5f7442, 0.55);
+    // Warm golden-hour hemisphere: sky = warm amber, ground bounce = deep green.
+    const hemi = new THREE.HemisphereLight(0xffd9a0, 0x2f4a28, 0.62);
+    hemi.name = 'VillageHemiLight';
     this.scene.add(hemi);
+    this.hemiLight = hemi;
 
-    const sun = new THREE.DirectionalLight(0xfff0d2, 3.0);
+    // Low warm sun: #ffe6b8 as requested, with strong contrast against the
+    // cooler hemisphere shadows so tree / pole / house shadows read clearly.
+    const sun = new THREE.DirectionalLight(0xffe6b8, 2.8);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 1;
