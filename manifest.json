@@ -1,0 +1,9 @@
+{
+  "name": "Village Mission 3D",
+  "short_name": "Village Mission 3D",
+  "display": "fullscreen",
+  "start_url": ".",
+  "scope": ".",
+  "background_color": "#0c0f13",
+  "theme_color": "#101418"
+}
