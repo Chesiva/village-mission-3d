@@ -53,61 +53,86 @@ export class VehicleAudio {
     }
   }
 
-  /** Must be called from a user gesture (first tap/keydown). Returns a promise that resolves when audio is ready. */
+  /** Must be called from a user gesture. Safe to call again after any failure. */
   async resume() {
-    if (this.ctx) {
-      if (this.ctx.state === 'suspended') await this.ctx.resume();
-      return this._loadPromise;
+    // touchstart + pointerdown + click can all belong to one mobile tap.
+    // Share one in-flight attempt instead of creating duplicate contexts/loops.
+    if (this._resumePromise) return this._resumePromise;
+    this._resumePromise = this._resumeInternal();
+    try {
+      await this._resumePromise;
+    } finally {
+      this._resumePromise = null;
     }
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return Promise.reject(new Error('Web Audio API not supported'));
-    this.ctx = new AC();
+  }
 
-    // Master gain for global volume / enable/disable
-    this._masterGain = this.ctx.createGain();
-    this._masterGain.gain.value = this.enabled ? 1 : 0;
-    this._masterGain.connect(this.ctx.destination);
+  async _resumeInternal() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('Web Audio API not supported');
+      this.ctx = new AC();
+      this._masterGain = this.ctx.createGain();
+      this._masterGain.gain.value = this.enabled ? 1 : 0;
+      this._masterGain.connect(this.ctx.destination);
+    }
 
-    // Decode all engine loop buffers and create looping sources
-    const base = import.meta.env.BASE_URL;
-    this._loadPromise = Promise.all(
-      ENGINE_LOOPS.map(async (def, i) => {
-        const buf = await this._fetchAudioBuffer(base + def.url);
-        const filter = this.ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.value = 3200;
-        const gain = this.ctx.createGain();
-        gain.gain.value = 0;
-        filter.connect(gain).connect(this._masterGain);
+    // On mobile this await must happen inside the user-gesture call stack,
+    // before any looping BufferSource is started.
+    if (this.ctx.state === 'suspended') await this.ctx.resume();
 
-        // Create looping source
-        const src = this.ctx.createBufferSource();
-        src.buffer = buf;
-        src.loop = true;
-        src.connect(filter);
-        src.start(0);
+    if (!this._loadPromise) {
+      const base = import.meta.env.BASE_URL;
+      this._loadPromise = (async () => {
+        // Fetch/decode everything first. If one file fails there are no
+        // half-created sources, so the next gesture can retry cleanly.
+        const buffers = await Promise.all(
+          ENGINE_LOOPS.map((def) => this._fetchAudioBuffer(base + def.url))
+        );
+        buffers.forEach((buf, i) => {
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.value = 3200;
+          const gain = this.ctx.createGain();
+          gain.gain.value = 0;
+          filter.connect(gain).connect(this._masterGain);
 
-        this._loops[i] = { buffer: buf, source: src, filter, gain, share: 0, isPlaying: true };
-      })
-    ).catch(err => {
-      this._loadError = err;
-      console.error('[VehicleAudio] Failed to load engine loops:', err);
-      throw err;
-    });
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          src.loop = true;
+          src.connect(filter);
+          src.start(0);
+          this._loops[i] = { buffer: buf, source: src, filter, gain, share: 0, isPlaying: true };
+        });
+        this._loadError = null;
+      })();
+    }
 
-    await this._loadPromise;
-    if (this.enabled) this._applyLevels();
-    return this._loadPromise;
+    try {
+      await this._loadPromise;
+      if (this.enabled) this._applyLevels();
+    } catch (error) {
+      this._loadError = error;
+      this._loadPromise = null; // allow the next gesture to retry
+      throw error;
+    }
   }
 
   /** Mobile browsers require a gesture before AudioContext runs. */
   initOnFirstGesture() {
     if (this._resumeBound) return;
     this._resumeBound = true;
-    const bind = () => this.resume();
-    window.addEventListener('pointerdown', bind, { once: true });
-    window.addEventListener('keydown', bind, { once: true });
-    window.addEventListener('touchstart', bind, { once: true, passive: true });
+    const bind = () => {
+      // Always consume the rejection: a missing/blocked audio file must not
+      // become an unhandled rejection or interrupt the driving/render loop.
+      this.resume().catch((error) => {
+        this._loadError = error;
+        console.warn('[VehicleAudio] audio unlock/load failed:', error?.message || error);
+      });
+    };
+    window.addEventListener('pointerdown', bind, { passive: true });
+    window.addEventListener('touchstart', bind, { passive: true });
+    window.addEventListener('click', bind, { passive: true });
+    window.addEventListener('keydown', bind);
   }
 
   /** Get debug info for on-screen display. */

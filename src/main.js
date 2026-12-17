@@ -13,23 +13,45 @@ import { VehicleAudio } from './audio/VehicleAudio.js';
 
 const app = document.getElementById('app');
 
+function readViewportSize() {
+  const rect = app.getBoundingClientRect();
+  return {
+    width: Math.max(1, Math.round(rect.width || document.documentElement.clientWidth || window.innerWidth)),
+    height: Math.max(1, Math.round(rect.height || document.documentElement.clientHeight || window.innerHeight)),
+  };
+}
+
+function preferredPixelRatio() {
+  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches;
+  // A smaller backing buffer avoids mobile GPU memory pressure on rotation.
+  return Math.min(window.devicePixelRatio || 1, coarsePointer ? 1.5 : 1.75);
+}
+
 /* ----------------------------- renderer ---------------------------- */
+const initialViewport = readViewportSize();
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: 'high-performance',
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(preferredPixelRatio());
+// CSS owns the display size (100vw × 100dvh); Three owns only the buffer size.
+renderer.setSize(initialViewport.width, initialViewport.height, false);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.5;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 app.appendChild(renderer.domElement);
 
+renderer.domElement.addEventListener('webglcontextlost', (event) => {
+  event.preventDefault(); // allow the browser to restore the context
+  window.__showRuntimeError?.('WebGL context lost — waiting for restore');
+});
+renderer.domElement.addEventListener('webglcontextrestored', () => scheduleResize()); // defined below
+
 /* ----------------------------- scene ------------------------------- */
 const scene = new THREE.Scene();
 scene.userData.maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
-const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1500);
+const camera = new THREE.PerspectiveCamera(55, initialViewport.width / initialViewport.height, 0.1, 1500);
 
 /* ------------------------- world + vehicle ------------------------- */
 const ground = new TestGround(scene, renderer);
@@ -54,21 +76,26 @@ let cameraRig = null;
  */
 function createAudio() {
   try {
-    const audio = new VehicleAudio();
-    audio.initOnFirstGesture();
-    audio.setEnabled(true);
-    // Watch the load promise so failures end up in the debug pill instead of
-    // a silent "SFX: 0/6 | Ctx: none" state.
-    audio.getDebugInfo(); // warm the getter
-    if (audio.ctx) audio.ctx.resume().catch((e) => console.warn('[audio] resume failed', e));
-    return audio;
-  } catch (e) {
-    console.warn('[audio] init failed – driving continues without sound', e);
+    const engineAudio = new VehicleAudio();
+    engineAudio.initOnFirstGesture();
+    engineAudio.setEnabled(true);
+    return engineAudio;
+  } catch (error) {
+    console.warn('[audio] init failed – driving continues without sound', error);
+    window.__showRuntimeError?.(`Audio init: ${error?.message || error}`);
     return null;
   }
 }
 
 const audio = createAudio();
+let audioFailed = false;
+
+function disableAudioAfterError(error) {
+  if (audioFailed) return;
+  audioFailed = true;
+  console.warn('[audio] disabled after runtime error; driving continues', error);
+  window.__showRuntimeError?.(`Audio: ${error?.message || error}`);
+}
 
 const toggleFullscreen = () => {
   if (document.fullscreenElement) {
@@ -90,7 +117,9 @@ const hud = new ControlsHUD({
     if (!controller) return;
     const open = controller.toggleDoors();
     hud.setDoorState(open);
-    if (audio) audio.doorThud();
+    if (audio && !audioFailed) {
+      try { audio.doorThud(); } catch (error) { disableAudioAfterError(error); }
+    }
   },
   onToggleFullscreen: toggleFullscreen,
 });
@@ -102,16 +131,32 @@ hud.setDoorState(false);
 hud.setSpeed(0, 0);
 
 /* ----------------------------- resize ------------------------------ */
-function onResize() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  camera.aspect = w / h;
+let resizeFrame = 0;
+
+function resizeRenderer() {
+  resizeFrame = 0;
+  const { width, height } = readViewportSize();
+  if (width <= 0 || height <= 0) return;
+  camera.aspect = width / height;
   camera.updateProjectionMatrix();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-  renderer.setSize(w, h);
+  renderer.setPixelRatio(preferredPixelRatio());
+  renderer.setSize(width, height, false);
 }
-window.addEventListener('resize', onResize);
-window.addEventListener('orientationchange', onResize);
+
+function scheduleResize() {
+  if (resizeFrame) cancelAnimationFrame(resizeFrame);
+  resizeFrame = requestAnimationFrame(resizeRenderer);
+}
+
+window.addEventListener('resize', scheduleResize);
+window.addEventListener('orientationchange', () => {
+  scheduleResize();
+  // Some mobile browsers publish the final viewport one or two frames later.
+  window.setTimeout(scheduleResize, 120);
+  window.setTimeout(scheduleResize, 350);
+});
+window.visualViewport?.addEventListener('resize', scheduleResize);
+document.addEventListener('fullscreenchange', scheduleResize);
 
 /* ----------------------------- main loop ---------------------------- */
 const timer = new THREE.Timer();
@@ -127,18 +172,20 @@ renderer.setAnimationLoop(() => {
   cameraRig.update(dt);
   ground.updateSunTarget(controller.position);
 
-  if (controller.ready) {
-    // Simulated 5-speed gearbox: gear 1..5 from speed, N/R at standstill
-    const gear = controller.gear;
-    if (audio) {
-      audio.update(dt);
-      audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0, gear);
-      if (input.brake > 0.7 && controller.speed > 2) audio.brakeSkid();
+  // Audio is optional: an audio/HUD failure must never stop physics or rendering.
+  if (audio && !audioFailed) {
+    try {
+      if (controller.ready) {
+        const gear = controller.gear;
+        audio.update(dt);
+        audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0, gear);
+        if (input.brake > 0.7 && controller.speed > 2) audio.brakeSkid();
+      }
+      hud.setAudioDebug(audio.getDebugInfo());
+    } catch (error) {
+      disableAudioAfterError(error);
     }
   }
-
-  // Live audio debug pill (SFX count, context state, volume, errors)
-  if (audio) hud.setAudioDebug(audio.getDebugInfo());
 
   hud.setSpeed(controller.speedKmh, controller.gear);
   hud.setDoorState(controller.doorOpen);

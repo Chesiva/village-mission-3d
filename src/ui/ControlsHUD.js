@@ -238,8 +238,11 @@ export class ControlsHUD {
 
   /** Set the on-screen audio debug pill with live status. */
   setAudioDebug(info) {
+    const el = this.el.audioDebug;
+    if (!el || !info) return;
     const { loaded, total, ctxState, masterGain, err } = info;
-    this.el.audioDebug.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Vol: ${+masterGain.toFixed(2)} | Err: ${err}`;
+    const gain = Number.isFinite(masterGain) ? masterGain : 0;
+    el.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Vol: ${gain.toFixed(2)} | Err: ${err || 'none'}`;
   }
 
   /**
