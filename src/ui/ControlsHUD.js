@@ -31,8 +31,8 @@ export class ControlsHUD {
     this.root = document.getElementById('hud-root');
     this.root.innerHTML = this._template();
     this._cacheElements();
-    // Keep the small audio status line out of the normal player view;
-    // show it only when the page is opened with ?debug.
+    // Temporary audio status line is always visible under the speedometer.
+    // Keep the ?debug class hook for diagnostics scripts if needed.
     const debugMode = new URLSearchParams(window.location.search).has('debug');
     this.el.hud.classList.toggle('debug', debugMode);
     this._bindTouch();
@@ -55,7 +55,7 @@ export class ControlsHUD {
               <span class="speedo-value" id="speedValue">0</span>
               <span class="speedo-unit">KM/H</span>
             </div>
-            <div class="audio-pill" id="audioDebug">SFX: 0/6 | Ctx: none | Vol: 0.00 | Err: none</div>
+            <div class="audio-pill" id="audioDebug">SFX: 0/6 | Ctx: none | Gain: 0.00 | Err: none</div>
             <div class="speedo-track"><i id="speedFill"></i></div>
             <div class="gear-chip" id="gearChip"><span id="gearValue">N</span></div>
           </div>
@@ -240,14 +240,15 @@ export class ControlsHUD {
     };
   }
 
-  /** Set the on-screen audio debug pill with live status. */
+  /** Set the on-screen temporary 1-line audio debug status. */
   setAudioDebug(info) {
     const el = this.el.audioDebug;
     if (!el || !info) return;
-    const { loaded, total, ctxState, masterGain, err, filterHz } = info;
+    const { loaded, total, ctxState, masterGain, err } = info;
     const gain = Number.isFinite(masterGain) ? masterGain : 0;
-    const lp = Number.isFinite(filterHz) ? ` | LP: ${Math.round(filterHz)}Hz` : '';
-    el.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState}${lp} | Vol: ${gain.toFixed(2)} | Err: ${err || 'none'}`;
+    const errText = err && err !== 'none' ? String(err) : 'none';
+    const text = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Gain: ${gain.toFixed(2)} | Err: ${errText}`;
+    if (el.textContent !== text) el.textContent = text;
   }
 
   /**

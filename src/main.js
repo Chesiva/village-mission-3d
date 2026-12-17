@@ -73,13 +73,18 @@ let cameraRig = null;
  * break driving, the camera or the HUD. All audio calls in the main loop are
  * guarded by `if (audio)`.
  */
+let audioInitError = null;
+
 function createAudio() {
   try {
     const engineAudio = new VehicleAudio();
-    engineAudio.initOnFirstGesture();
+    // Enable BEFORE binding gestures so the first pointerdown/touchstart
+    // starts with masterGain = 1.
     engineAudio.setEnabled(true);
+    engineAudio.initOnFirstGesture();
     return engineAudio;
   } catch (error) {
+    audioInitError = error;
     console.warn('[audio] init failed – driving continues without sound', error);
     return null;
   }
@@ -92,6 +97,8 @@ function disableAudioAfterError(error) {
   if (audioFailed) return;
   audioFailed = true;
   console.warn('[audio] disabled after runtime error; driving continues', error);
+  // Record the reason so the on-screen debug line shows Err: <message>.
+  audio?.reportError?.(error, 'runtime');
 }
 
 const toggleFullscreen = () => {
@@ -170,18 +177,37 @@ renderer.setAnimationLoop(() => {
   ground.updateSunTarget(controller.position);
 
   // Audio is optional: an audio/HUD failure must never stop physics or rendering.
+  // Drive audio even before the GLB finishes loading so the engine idles as
+  // soon as the MP3 loops decode and start.
   if (audio && !audioFailed) {
     try {
-      if (controller.ready) {
-        const gear = controller.gear;
-        audio.update(dt);
-        // Clean engine-only audio: braking/reverse never triggers procedural noise.
-        audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0 && controller.speed > 0.2, gear);
-      }
-      hud.setAudioDebug(audio.getDebugInfo());
+      const ready = controller.ready;
+      const gear = ready ? controller.gear : 'N';
+      const speedKmh = ready ? controller.speedKmh : 0;
+      const braking = ready && input.brake > 0 && controller.speed > 0.2;
+      audio.update(dt);
+      // Clean engine-only audio: braking/reverse never triggers procedural noise.
+      audio.setEngine(speedKmh, input.throttle, braking, gear);
     } catch (error) {
       disableAudioAfterError(error);
     }
+  }
+
+  // Always show the temporary 1-line audio status under the speedometer
+  // (even after an error) so the phone can reveal the exact cause.
+  try {
+    const info = audio
+      ? audio.getDebugInfo()
+      : {
+          loaded: 0,
+          total: 6,
+          ctxState: 'none',
+          masterGain: 0,
+          err: audioInitError ? (audioInitError.message || String(audioInitError)) : 'audio unavailable',
+        };
+    hud.setAudioDebug(info);
+  } catch (error) {
+    console.warn('[audio] debug status failed:', error);
   }
 
   hud.setSpeed(controller.speedKmh, controller.gear);

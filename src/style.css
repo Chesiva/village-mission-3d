@@ -207,9 +207,9 @@ body {
 }
 
 /* ------------------------------ audio debug pill ------------------------------ */
-/* Hidden in normal play; visible only with ?debug for diagnostics. */
+/* Temporary 1-line audio status shown under the speedometer on every page. */
 .audio-pill {
-  display: none;
+  display: block;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -222,10 +222,6 @@ body {
   padding: 2px 8px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.hud.debug .audio-pill {
-  display: block;
 }
 
 .gear-chip.drive {
