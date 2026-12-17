@@ -24,7 +24,7 @@ const ASPHALT_TILE = 7;
 const DIRT_TILE = 3.5;
 const GRASS_TILE = 14;
 const PADDY_TILE = 4;
-const FOG_COLOR = 0xe8d2a8; // warm golden-hour horizon (fog matches sky base)
+const FOG_COLOR = 0xc2d3b8; // green village haze
 
 const ROAD_CONTROL = [
   [0, 270], [-130, 245], [-240, 150], [-290, 25], [-265, -110],
