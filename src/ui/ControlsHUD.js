@@ -275,12 +275,12 @@ export class ControlsHUD {
     }
     const pct = Math.round(Math.max(0, Math.min(1, progress)) * 100);
     this.el.loadFill.style.transform = `scaleX(${Math.max(0.03, progress).toFixed(3)})`;
-    this.el.loadText.textContent = `Loading Hilux… ${pct}%`;
+    this.el.loadText.textContent = `Loading village… ${pct}%`;
   }
 
   showError(message) {
     this.el.loading.classList.remove('hidden');
     this.el.loading.classList.add('error');
-    this.el.loadText.textContent = `Could not load the Hilux: ${message}`;
+    this.el.loadText.textContent = `Could not load the village: ${message}`;
   }
 }

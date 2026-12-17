@@ -39,6 +39,13 @@ const DOOR_TRAVEL_TIME = 0.95; // seconds for a full open/close sweep
 
 const WORLD_LIMIT = 92; // keep the car on the test ground
 
+// Step 3B — wheels follow the ground individually through a short suspension
+// stroke around the chassis height; obstacles (houses, stalls, poles, trees)
+// resolve as circle-vs-OBB/circle push-out with speed bleed.
+const WHEEL_SUSPENSION_TRAVEL = 0.24; // metres up/down from resting hub height
+const CAR_COLLISION_RADIUS = 1.22; // metres around the car centre
+const COLLISION_SPEED_BLEED = 16; // 1/s exponential speed loss while touching
+
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 const damping = (lambda, dt) => 1 - Math.exp(-lambda * dt);
 
@@ -88,6 +95,13 @@ export class HiluxController {
     this.frontWheels = [];
     this.allWheels = [];
     this.wheelLocals = {};
+    // Step 3B debug + contact state
+    this.wheelOffsets = { fl: 0, fr: 0, rl: 0, rr: 0 };
+    this._tiltQuat = new THREE.Quaternion();
+    this._tiltVec = new THREE.Vector3();
+    this.colliding = false;
+    this.collisionCount = 0;
+    this.lastCollision = null;
   }
 
   /* ----------------------------- loading ----------------------------- */
@@ -201,6 +215,13 @@ export class HiluxController {
     this.pitchVel = 0;
     this.roll = 0;
     this.rollVel = 0;
+    this.colliding = false;
+    for (const key of ['fl', 'fr', 'rl', 'rr']) {
+      const w = this.wheels[key];
+      const base = this.wheelLocals[key];
+      if (w && base) w.position.copy(base);
+      this.wheelOffsets[key] = 0;
+    }
   }
 
   /* ------------------------------ input ------------------------------ */
@@ -350,6 +371,73 @@ export class HiluxController {
       if (clamped) this.speed *= 0.4;
     }
 
+    /* ---------------- landmark / tree collision ---------------- */
+    this.colliding = false;
+    this.lastCollision = null;
+    const colliders = ground?.colliders;
+    if (colliders && colliders.length) {
+      const bodyR = CAR_COLLISION_RADIUS;
+      const startX = this.root.position.x;
+      const startZ = this.root.position.z;
+      let ox = startX;
+      let oz = startZ;
+      for (let pass = 0; pass < 2; pass++) {
+        for (let ci = 0; ci < colliders.length; ci++) {
+          const c = colliders[ci];
+          const dx = ox - c.x;
+          const dz = oz - c.z;
+          if (c.kind === 'circle') {
+            const minD = c.r + bodyR;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < minD * minD) {
+              const d = Math.sqrt(d2) || 1e-4;
+              const push = minD - d;
+              ox += (dx / d) * push;
+              oz += (dz / d) * push;
+              this.colliding = true;
+              this.lastCollision = { id: c.id, type: c.type };
+            }
+          } else {
+            const cos = Math.cos(c.yaw);
+            const sin = Math.sin(c.yaw);
+            // world → collider local
+            const lx = dx * cos - dz * sin;
+            const lz = dx * sin + dz * cos;
+            const qx = clamp(lx, -c.halfW, c.halfW);
+            const qz = clamp(lz, -c.halfD, c.halfD);
+            const ex = lx - qx;
+            const ez = lz - qz;
+            const d2 = ex * ex + ez * ez;
+            if (d2 < bodyR * bodyR) {
+              let nlx; let nlz; let push;
+              if (d2 > 1e-8) {
+                const d = Math.sqrt(d2);
+                nlx = ex / d; nlz = ez / d; push = bodyR - d;
+              } else {
+                // car centre is inside the box: exit along the shallowest axis
+                const penX = c.halfW - Math.abs(lx);
+                const penZ = c.halfD - Math.abs(lz);
+                if (penX < penZ) { nlx = lx >= 0 ? 1 : -1; nlz = 0; push = bodyR + penX; }
+                else { nlx = 0; nlz = lz >= 0 ? 1 : -1; push = bodyR + penZ; }
+              }
+              // local normal → world
+              ox += (nlx * cos + nlz * sin) * push;
+              oz += (-nlx * sin + nlz * cos) * push;
+              this.colliding = true;
+              this.lastCollision = { id: c.id, type: c.type };
+            }
+          }
+        }
+      }
+      if (ox !== startX || oz !== startZ) {
+        this.root.position.x = ox;
+        this.root.position.z = oz;
+        this.collisionCount++;
+        this.speed *= Math.exp(-COLLISION_SPEED_BLEED * dt);
+        if (Math.abs(this.speed) < 0.6) this.speed = 0;
+      }
+    }
+
     /* ---------------- ground contact & body attitude ---------------- */
     const cx = this.root.position.x;
     const cz = this.root.position.z;
@@ -370,7 +458,9 @@ export class HiluxController {
     const rightAvg = (hFR + hRR) / 2;
     const groundY = (hFL + hFR + hRL + hRR) / 4;
 
-    this.root.position.y += (groundY - this.root.position.y) * damping(22, dt);
+    // Chassis height follows the four-wheel mean directly; each wheel then
+    // takes its own suspension offset below so no wheel floats or sinks.
+    this.root.position.y = groundY;
 
     // front higher -> nose up (+X rotation); right higher -> right side up (+Z rotation)
     const groundPitch = Math.atan2(frontAvg - rearAvg, this.wheelBase);
@@ -418,6 +508,26 @@ export class HiluxController {
     for (const w of this.allWheels) w.rotation.x = this.rollAngle;
     for (const w of this.frontWheels) w.rotation.y = this.steerAngle;
 
+    /* ---------------- per-wheel suspension travel (ground contact) ---------------- */
+    // Wheels hang from the tilted chassis, so solve each wheel's vertical
+    // offset in the tilt frame: hubWorldY - radius = ground under THAT wheel.
+    const wheelHeights = { fl: hFL, fr: hFR, rl: hRL, rr: hRR };
+    const q = this._tiltQuat.setFromEuler(this.tilt.rotation);
+    const v = this._tiltVec;
+    const rotYy = 1 - 2 * (q.x * q.x + q.z * q.z); // world-Y component of local +Y
+    for (const key of ['fl', 'fr', 'rl', 'rr']) {
+      const w = this.wheels[key];
+      const base = this.wheelLocals[key];
+      if (!w || !base) continue;
+      v.set(base.x, base.y, base.z).applyQuaternion(q);
+      const raw = (wheelHeights[key] + this.wheelRadius - groundY - v.y) / Math.max(rotYy, 0.5);
+      const off = clamp(raw, -WHEEL_SUSPENSION_TRAVEL, WHEEL_SUSPENSION_TRAVEL);
+      w.position.x = base.x;
+      w.position.z = base.z;
+      w.position.y = base.y + off;
+      this.wheelOffsets[key] = off;
+    }
+
     /* ---------------- doors + tailgate ---------------- */
     const dir = Math.sign(this.doorTarget - this.doorProgress);
     if (dir !== 0) {
@@ -425,6 +535,34 @@ export class HiluxController {
       this.doorProgress = clamp(this.doorProgress + step, 0, 1);
     }
     this._applyDoorPose(this.doorProgress);
+  }
+
+  /** Per-wheel ground contact read-out (for tests / ?debug). */
+  getWheelContactDebug(ground) {
+    const cx = this.root.position.x;
+    const cz = this.root.position.z;
+    const cosY = Math.cos(this.yaw);
+    const sinY = Math.sin(this.yaw);
+    const out = {};
+    const q = this._tiltQuat.setFromEuler(this.tilt.rotation);
+    const v = this._tiltVec;
+    for (const key of ['fl', 'fr', 'rl', 'rr']) {
+      const l = this.wheelLocals[key];
+      const w = this.wheels[key];
+      if (!l || !w) continue;
+      const wx = cx + l.x * cosY + l.z * sinY;
+      const wz = cz - l.x * sinY + l.z * cosY;
+      const h = ground.getGroundHeightAt(wx, wz);
+      // true rendered hub height: wheel position rotated by the chassis tilt
+      v.copy(w.position).applyQuaternion(q);
+      const hubY = this.root.position.y + v.y;
+      const wheelBottom = hubY - this.wheelRadius;
+      out[key] = {
+        wx, wz, hubY, wheelBottom, groundY: h,
+        clearance: wheelBottom - h, offsetY: w.position.y - l.y,
+      };
+    }
+    return out;
   }
 
   _applyDoorPose(t) {

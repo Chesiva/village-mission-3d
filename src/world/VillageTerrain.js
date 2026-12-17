@@ -398,9 +398,11 @@ export class VillageTerrain {
   _terrainVisualHeight(x, z) {
     let h = this.getGroundHeightAt(x, z);
     const near = this._nearestRoad(x, z);
-    if (near && near.dist < 6.8) {
-      const t = clamp((near.dist - 4.2) / 2.6, 0, 1);
-      h -= 0.12 * (1 - smoothstep(t));
+    // Keep the coarse terrain mesh safely below the asphalt/shoulder strips
+    // even on bends, where 5 m grid triangles span across the road corridor.
+    if (near && near.dist < 11.0) {
+      const t = clamp((near.dist - 4.0) / 7.0, 0, 1);
+      h -= 0.22 * (1 - smoothstep(t));
     }
     return h;
   }

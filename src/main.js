@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import { VillageTerrain } from './world/VillageTerrain.js';
+import { VillageEnvironment } from './world/VillageEnvironment.js';
 import { HiluxController } from './car/HiluxController.js';
 import { CameraRig } from './car/CameraRig.js';
 import { ControlsHUD } from './ui/ControlsHUD.js';
@@ -131,6 +132,10 @@ const startPose = ground.getStartPose();
 controller.setPose(startPose.x, startPose.z, startPose.yaw, ground);
 cameraRig = new CameraRig(camera, renderer.domElement, controller);
 const dust = new DustTrail(scene);
+const environment = new VillageEnvironment(scene, renderer, ground);
+// Obstacles (buildings, milestones, poles, tree trunks) are resolved by the
+// Hilux physics every frame; the array is filled as the environment loads.
+ground.colliders = environment.colliders;
 hud.setCameraMode(cameraRig.mode);
 hud.setDoorState(false);
 hud.setSpeed(0, 0);
@@ -203,13 +208,15 @@ renderer.setAnimationLoop(() => {
 
 /* --------------------------- asset loading -------------------------- */
 hud.setLoading(0);
-controller
-  .load((progress) => hud.setLoading(progress))
+Promise.all([
+  controller.load((progress) => hud.setLoading(progress * 0.5)),
+  environment.load((progress) => hud.setLoading(0.5 + progress * 0.5)),
+])
   .then(() => {
     hud.setLoading(null);
     // small debug surface, only when opened with ?debug
     if (new URLSearchParams(window.location.search).has('debug')) {
-      window.__hilux = { renderer, scene, camera, controller, ground, cameraRig, hud, THREE, audio, dust };
+      window.__hilux = { renderer, scene, camera, controller, ground, environment, cameraRig, hud, THREE, audio, dust };
     }
     window.dispatchEvent(new CustomEvent('hilux-ready'));
   })
