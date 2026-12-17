@@ -11,16 +11,14 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 export const CAMERA_MODES = ['Chase', 'Hood', 'Orbit'];
 
-const CHASE_BASE_DISTANCE = 6.8;
-const CHASE_MAX_DISTANCE = 8.0;
-const CHASE_DISTANCE_RANGE = CHASE_MAX_DISTANCE - CHASE_BASE_DISTANCE; // +1.2m at max speed
-const CHASE_HEIGHT = 2.5;
+const CHASE_BASE_DISTANCE = 6.5; // m behind the car at standstill
+const CHASE_SPEED_EXTRA_DISTANCE = 0.5; // max +0.5 m at top speed
+const CHASE_HEIGHT = 2.3; // m above the car
 const CHASE_LOOK_DIST = 3.5;   // look-ahead distance along car's forward
 const CHASE_LOOK_HEIGHT = 1.1; // look-ahead height
-const CHASE_POS_LERP = 16;   // frame-rate independent position damping
-const CHASE_YAW_LERP = 6;    // slower: look direction lags car yaw slightly
-const FOV_MIN = 55;
-const FOV_MAX = 66;
+const CHASE_YAW_LERP = 6;    // only yaw is smoothed; position has zero lag
+const FOV_MIN = 54;
+const FOV_MAX = 62;
 
 export class CameraRig {
   constructor(camera, domElement, car) {
@@ -39,12 +37,25 @@ export class CameraRig {
 
     this._camPos = new THREE.Vector3();
     this._lookAt = new THREE.Vector3();
+    this._camYaw = car.yaw;
     this._lastMode = null;
     this._tmp = new THREE.Vector3();
     this._tmp2 = new THREE.Vector3();
     this._q = new THREE.Quaternion();
 
-    this._setFov(55);
+    // Chase camera tuning (also handy for diagnostics/tests).
+    this.chaseConfig = {
+      baseDistance: CHASE_BASE_DISTANCE,
+      speedExtraDistance: CHASE_SPEED_EXTRA_DISTANCE,
+      height: CHASE_HEIGHT,
+      lookDist: CHASE_LOOK_DIST,
+      lookHeight: CHASE_LOOK_HEIGHT,
+      fovMin: FOV_MIN,
+      fovMax: FOV_MAX,
+      positionLerp: false,
+    };
+
+    this._setFov(FOV_MIN);
     this._snapChase();
   }
 
@@ -73,27 +84,34 @@ export class CameraRig {
     }
   }
 
-  _chaseTargets(outPos, outLook, speedK) {
+  _speedFactor() {
+    const maxSpeed = this.car.maxSpeed || 26.4;
+    return Math.min(Math.abs(this.car.speed || 0) / maxSpeed, 1);
+  }
+
+  _chaseTargets(outPos, outLook, speedK, yaw) {
     const car = this.car;
     const p = car.position;
-    const fx = -Math.sin(car.yaw);
-    const fz = -Math.cos(car.yaw);
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
 
-    // Distance: 6.8m at standstill → 8.0m at max speed
-    const dist = CHASE_BASE_DISTANCE + speedK * CHASE_DISTANCE_RANGE;
-    // Camera position: behind car, at height 2.5m
+    // Distance: 6.5m at standstill → 7.0m at max speed (+0.5m only)
+    const dist = CHASE_BASE_DISTANCE + speedK * CHASE_SPEED_EXTRA_DISTANCE;
+    // Camera position: locked directly behind car, 2.3m high (no position lerp)
     outPos.set(p.x - fx * dist, p.y + CHASE_HEIGHT, p.z - fz * dist);
     // Look target: 3.5m ahead of car, at 1.1m height
     outLook.set(p.x + fx * CHASE_LOOK_DIST, p.y + CHASE_LOOK_HEIGHT, p.z + fz * CHASE_LOOK_DIST);
   }
 
   _snapChase() {
-    this._chaseTargets(this._camPos, this._lookAt, 0);
+    const speedK = this._speedFactor();
+    this._camYaw = this.car.yaw;
+    this._chaseTargets(this._camPos, this._lookAt, speedK, this._camYaw);
     if (this._camPos.y < 0.9) this._camPos.y = 0.9;
     this.camera.position.copy(this._camPos);
     this.camera.up.set(0, 1, 0);
     this.camera.lookAt(this._lookAt);
-    this._setFov(FOV_MIN);
+    this._setFov(FOV_MIN + speedK * (FOV_MAX - FOV_MIN));
   }
 
   _enterOrbit() {
@@ -124,27 +142,25 @@ export class CameraRig {
     }
 
     if (mode === 'Chase') {
-      // Calculate speed factor (0-1) based on car speed (m/s)
-      const speedK = Math.min(Math.abs(this.car.speed) / 27, 1); // max ~27 m/s (100 km/h)
-      
-      this._chaseTargets(this._tmp, this._tmp2, speedK);
-      
-      // Position lerp: fast (16) for smooth follow
-      const posAlpha = 1 - Math.exp(-CHASE_POS_LERP * dt);
-      this._camPos.lerp(this._tmp, posAlpha);
-      
-      // Look target lerp: slower (6) for smooth yaw
-      const lookAlpha = 1 - Math.exp(-CHASE_YAW_LERP * dt);
-      this._lookAt.lerp(this._tmp2, lookAlpha);
-      
-      if (this._camPos.y < 0.9) this._camPos.y = 0.9;
-      this.camera.position.copy(this._camPos);
+      const speedK = this._speedFactor();
+
+      // Only yaw is smoothed (shortest-arc); the car position is used directly
+      // every frame so the camera can never fall behind at any speed.
+      const yawDelta = Math.atan2(
+        Math.sin(this.car.yaw - this._camYaw),
+        Math.cos(this.car.yaw - this._camYaw)
+      );
+      this._camYaw += yawDelta * (1 - Math.exp(-CHASE_YAW_LERP * dt));
+
+      this._chaseTargets(this._tmp, this._tmp2, speedK, this._camYaw);
+
+      if (this._tmp.y < 0.9) this._tmp.y = 0.9;
+      this.camera.position.copy(this._tmp);
       this.camera.up.set(0, 1, 0);
-      this.camera.lookAt(this._lookAt);
-      
-      // FOV: 55° to 66° smoothly with speed
+      this.camera.lookAt(this._tmp2);
+
+      // FOV: 54° idle → 62° at top speed
       this._setFov(FOV_MIN + speedK * (FOV_MAX - FOV_MIN));
-      if (this.camera.fov > FOV_MAX) this._setFov(FOV_MAX);
       return;
     }
 

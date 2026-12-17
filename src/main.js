@@ -43,7 +43,6 @@ app.appendChild(renderer.domElement);
 
 renderer.domElement.addEventListener('webglcontextlost', (event) => {
   event.preventDefault(); // allow the browser to restore the context
-  window.__showRuntimeError?.('WebGL context lost — waiting for restore');
 });
 renderer.domElement.addEventListener('webglcontextrestored', () => scheduleResize()); // defined below
 
@@ -82,7 +81,6 @@ function createAudio() {
     return engineAudio;
   } catch (error) {
     console.warn('[audio] init failed – driving continues without sound', error);
-    window.__showRuntimeError?.(`Audio init: ${error?.message || error}`);
     return null;
   }
 }
@@ -94,7 +92,6 @@ function disableAudioAfterError(error) {
   if (audioFailed) return;
   audioFailed = true;
   console.warn('[audio] disabled after runtime error; driving continues', error);
-  window.__showRuntimeError?.(`Audio: ${error?.message || error}`);
 }
 
 const toggleFullscreen = () => {
@@ -178,8 +175,8 @@ renderer.setAnimationLoop(() => {
       if (controller.ready) {
         const gear = controller.gear;
         audio.update(dt);
-        audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0, gear);
-        if (input.brake > 0.7 && controller.speed > 2) audio.brakeSkid();
+        // Clean engine-only audio: braking/reverse never triggers procedural noise.
+        audio.setEngine(controller.speedKmh, input.throttle, input.brake > 0 && controller.speed > 0.2, gear);
       }
       hud.setAudioDebug(audio.getDebugInfo());
     } catch (error) {

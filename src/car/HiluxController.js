@@ -13,14 +13,14 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
 const START_POSITION = new THREE.Vector3(0, 0, 30);
 
-const MAX_FORWARD_SPEED = 27; // m/s (~97 km/h)
-const MAX_REVERSE_SPEED = 25 / 3.6; // m/s (~25 km/h)
-// Progressive acceleration schedule: speed passes 20 -> 50 -> max
-const TARGET_LOW = 20 / 3.6; // 20 km/h plateau
-const TARGET_MID = 50 / 3.6; // 50 km/h plateau
-const APPROACH_TAU = 0.6; // seconds to track the target speed (progressive ramp)
-const REVERSE_THRESHOLD = 0.35; // m/s; above this, brake stops the car
-const SWITCH_EPS = 0.5; // m/s; deadband so the progressive schedule advances
+// Longitudinal model is in real SI units (m/s, m/s²).
+const MAX_FORWARD_SPEED = 95 / 3.6; // 26.389 m/s = 95 km/h
+const MAX_REVERSE_SPEED = 25 / 3.6; // 6.944 m/s = 25 km/h
+// Linear taper from standstill to top speed: integrates to 0→95 km/h in ~6.0 s.
+const FORWARD_ACCEL_LOW = 5.6; // m/s² at standstill
+const FORWARD_ACCEL_HIGH = 3.4; // m/s² at 95 km/h
+const BRAKE_DECEL = 14; // m/s² while slowing forward motion
+const REVERSE_TAU = 0.55; // s; smooth build-up once stopped (brake still held)
 const MAX_STEER_LOW = 0.55; // radians at standstill
 const STEER_SPEED_FALLOFF = 0.62;
 const STEER_INERTIA_LAM = 7.0; // rad/s – how fast the wheel tracks the target
@@ -60,6 +60,8 @@ export class HiluxController {
 
     // ----- driving state (plain data, meshes are only the view) -----
     this.speed = 0; // m/s, + forward, - reverse
+    this.maxSpeed = MAX_FORWARD_SPEED; // m/s (95 km/h)
+    this.maxReverseSpeed = MAX_REVERSE_SPEED; // m/s (25 km/h)
     this.yaw = 0; // rad, + turns left (front of car = -Z at yaw 0)
     this.steerAngle = 0; // front wheel angle, rad
     this.rollAngle = 0; // accumulated wheel spin, rad
@@ -208,8 +210,9 @@ export class HiluxController {
 
   /** Simulated 5-speed gearbox (N + 1..5) driven by car speed. */
   get gear() {
+    if (this.speed < -0.05) return 'R'; // reverse holds R at every reverse speed
     const kmh = this.speedKmh;
-    if (kmh < 1) return this.speed < 0 ? 'R' : 'N';
+    if (kmh < 1) return 'N';
     if (kmh < 18) return 1;
     if (kmh < 35) return 2;
     if (kmh < 55) return 3;
@@ -244,26 +247,25 @@ export class HiluxController {
     /* ---------------- longitudinal speed ---------------- */
     const prevSpeed = this.speed;
 
-    // Target speed derived from input:
-    //  - GAS  -> progressive schedule 0 -> 20 -> 50 -> MAX km/h
-    //  - BRAKE -> stops the car (moving forward) or, at standstill,
-    //              acts as reverse (classic mobile behaviour), max 25 km/h
-    //  - no input -> coast to a stop via drag
-    let targetSpeed = 0;
+    // Longitudinal behaviour:
+    //  - GAS   -> real m/s² acceleration, 0 → 95 km/h in ~6 s, top speed 26.39 m/s
+    //  - BRAKE -> first brakes forward motion to a full stop, then — while the
+    //             same press is still held — flows straight into reverse (no release)
+    //  - idle  -> coasting drag
     if (throttle > 0) {
-      // hysteresis so the schedule advances (0 -> 20 -> 50 -> max km/h)
-      if (this.speed < TARGET_LOW - SWITCH_EPS) targetSpeed = TARGET_LOW;
-      else if (this.speed < TARGET_MID - SWITCH_EPS) targetSpeed = TARGET_MID;
-      else targetSpeed = MAX_FORWARD_SPEED;
+      const ratio = clamp(Math.max(this.speed, 0) / MAX_FORWARD_SPEED, 0, 1);
+      const accel = (FORWARD_ACCEL_LOW + (FORWARD_ACCEL_HIGH - FORWARD_ACCEL_LOW) * ratio) * throttle;
+      this.speed = Math.min(MAX_FORWARD_SPEED, this.speed + accel * dt);
     } else if (brake > 0) {
-      if (this.speed > REVERSE_THRESHOLD) targetSpeed = 0; // brake stops forward motion
-      else targetSpeed = -MAX_REVERSE_SPEED; // at standstill (or reversing) brake acts as reverse
-    }
-
-    if (throttle > 0 || brake > 0) {
-      // ease toward the target (progressive ramp, tau = APPROACH_TAU)
-      const k = 1 - Math.exp(-dt / APPROACH_TAU);
-      this.speed += (targetSpeed - this.speed) * k;
+      if (this.speed > 0) {
+        // Service brake: linear deceleration down to exactly zero.
+        this.speed = Math.max(0, this.speed - BRAKE_DECEL * brake * dt);
+      } else {
+        // Already stopped (or reversing) while brake is still held: smoothly
+        // build reverse speed without needing to lift and press again.
+        const k = 1 - Math.exp(-dt / REVERSE_TAU);
+        this.speed += (-MAX_REVERSE_SPEED - this.speed) * k;
+      }
     } else {
       // coasting: natural drag decay
       const drag = 1.4 + 0.035 * this.speed * this.speed;

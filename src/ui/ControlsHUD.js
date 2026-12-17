@@ -31,6 +31,10 @@ export class ControlsHUD {
     this.root = document.getElementById('hud-root');
     this.root.innerHTML = this._template();
     this._cacheElements();
+    // Keep the small audio status line out of the normal player view;
+    // show it only when the page is opened with ?debug.
+    const debugMode = new URLSearchParams(window.location.search).has('debug');
+    this.el.hud.classList.toggle('debug', debugMode);
     this._bindTouch();
     this._bindKeyboard();
   }
@@ -240,9 +244,10 @@ export class ControlsHUD {
   setAudioDebug(info) {
     const el = this.el.audioDebug;
     if (!el || !info) return;
-    const { loaded, total, ctxState, masterGain, err } = info;
+    const { loaded, total, ctxState, masterGain, err, filterHz } = info;
     const gain = Number.isFinite(masterGain) ? masterGain : 0;
-    el.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Vol: ${gain.toFixed(2)} | Err: ${err || 'none'}`;
+    const lp = Number.isFinite(filterHz) ? ` | LP: ${Math.round(filterHz)}Hz` : '';
+    el.textContent = `SFX: ${loaded}/${total} | Ctx: ${ctxState}${lp} | Vol: ${gain.toFixed(2)} | Err: ${err || 'none'}`;
   }
 
   /**
