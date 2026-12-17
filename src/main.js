@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import './style.css';
-import { TestGround } from './world/TestGround.js';
+import { VillageTerrain } from './world/VillageTerrain.js';
 import { HiluxController } from './car/HiluxController.js';
 import { CameraRig } from './car/CameraRig.js';
 import { ControlsHUD } from './ui/ControlsHUD.js';
 import { VehicleAudio } from './audio/VehicleAudio.js';
+import { DustTrail } from './fx/DustTrail.js';
 
 /* ------------------------------------------------------------------ *
- *  main.js — bootstraps renderer, scene, test ground, Hilux, cameras
+ *  main.js — bootstraps renderer, village terrain, Hilux, cameras
  *  and the HUD, then drives everything from one animation loop.
  * ------------------------------------------------------------------ */
 
@@ -50,12 +51,12 @@ renderer.domElement.addEventListener('webglcontextrestored', () => scheduleResiz
 const scene = new THREE.Scene();
 scene.userData.maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
-const camera = new THREE.PerspectiveCamera(55, initialViewport.width / initialViewport.height, 0.1, 1500);
+const camera = new THREE.PerspectiveCamera(55, initialViewport.width / initialViewport.height, 0.15, 2400);
 
 /* ------------------------- world + vehicle ------------------------- */
-const ground = new TestGround(scene, renderer);
+const ground = new VillageTerrain(scene, renderer);
 
-// Shadow map setup: TestGround's PMREM environment creation may have
+// Shadow map setup: terrain PMREM environment creation may have
 // initialized the GL context and swapped the shadow map instance,
 // so set the shadow type only after that point.
 renderer.shadowMap.enabled = true;
@@ -73,8 +74,6 @@ let cameraRig = null;
  * break driving, the camera or the HUD. All audio calls in the main loop are
  * guarded by `if (audio)`.
  */
-let audioInitError = null;
-
 function createAudio() {
   try {
     const engineAudio = new VehicleAudio();
@@ -84,7 +83,6 @@ function createAudio() {
     engineAudio.initOnFirstGesture();
     return engineAudio;
   } catch (error) {
-    audioInitError = error;
     console.warn('[audio] init failed – driving continues without sound', error);
     return null;
   }
@@ -129,7 +127,10 @@ const hud = new ControlsHUD({
 });
 
 controller = new HiluxController(scene);
+const startPose = ground.getStartPose();
+controller.setPose(startPose.x, startPose.z, startPose.yaw, ground);
 cameraRig = new CameraRig(camera, renderer.domElement, controller);
+const dust = new DustTrail(scene);
 hud.setCameraMode(cameraRig.mode);
 hud.setDoorState(false);
 hud.setSpeed(0, 0);
@@ -175,6 +176,7 @@ renderer.setAnimationLoop(() => {
   controller.update(dt, input, ground);
   cameraRig.update(dt);
   ground.updateSunTarget(controller.position);
+  dust.update(dt, controller, ground, camera, renderer);
 
   // Audio is optional: an audio/HUD failure must never stop physics or rendering.
   // Drive audio even before the GLB finishes loading so the engine idles as
@@ -193,23 +195,6 @@ renderer.setAnimationLoop(() => {
     }
   }
 
-  // Always show the temporary 1-line audio status under the speedometer
-  // (even after an error) so the phone can reveal the exact cause.
-  try {
-    const info = audio
-      ? audio.getDebugInfo()
-      : {
-          loaded: 0,
-          total: 6,
-          ctxState: 'none',
-          masterGain: 0,
-          err: audioInitError ? (audioInitError.message || String(audioInitError)) : 'audio unavailable',
-        };
-    hud.setAudioDebug(info);
-  } catch (error) {
-    console.warn('[audio] debug status failed:', error);
-  }
-
   hud.setSpeed(controller.speedKmh, controller.gear);
   hud.setDoorState(controller.doorOpen);
 
@@ -224,11 +209,11 @@ controller
     hud.setLoading(null);
     // small debug surface, only when opened with ?debug
     if (new URLSearchParams(window.location.search).has('debug')) {
-      window.__hilux = { renderer, scene, camera, controller, ground, cameraRig, hud, THREE, audio };
+      window.__hilux = { renderer, scene, camera, controller, ground, cameraRig, hud, THREE, audio, dust };
     }
     window.dispatchEvent(new CustomEvent('hilux-ready'));
   })
   .catch((err) => {
-    console.error('[HiluxTestStage] model load failed:', err);
+    console.error('[VillageRoad] model load failed:', err);
     hud.showError(err?.message ?? String(err));
   });

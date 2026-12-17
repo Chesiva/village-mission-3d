@@ -31,10 +31,6 @@ export class ControlsHUD {
     this.root = document.getElementById('hud-root');
     this.root.innerHTML = this._template();
     this._cacheElements();
-    // Temporary audio status line is always visible under the speedometer.
-    // Keep the ?debug class hook for diagnostics scripts if needed.
-    const debugMode = new URLSearchParams(window.location.search).has('debug');
-    this.el.hud.classList.toggle('debug', debugMode);
     this._bindTouch();
     this._bindKeyboard();
   }
@@ -47,7 +43,7 @@ export class ControlsHUD {
         <header class="hud-top">
           <div class="brand">
             <span class="brand-badge">VM</span>
-            <span class="brand-text">HILUX <b>TEST STAGE</b></span>
+            <span class="brand-text">VILLAGE <b>ROAD</b></span>
           </div>
 
           <div class="speedo" id="speedo">
@@ -55,7 +51,6 @@ export class ControlsHUD {
               <span class="speedo-value" id="speedValue">0</span>
               <span class="speedo-unit">KM/H</span>
             </div>
-            <div class="audio-pill" id="audioDebug">SFX: 0/6 | Ctx: none | Gain: 0.00 | Err: none</div>
             <div class="speedo-track"><i id="speedFill"></i></div>
             <div class="gear-chip" id="gearChip"><span id="gearValue">N</span></div>
           </div>
@@ -102,7 +97,7 @@ export class ControlsHUD {
         <div class="loading" id="loading">
           <div class="loading-card">
             <div class="loading-kicker">VILLAGE MISSION 3D</div>
-            <div class="loading-title">HILUX TEST STAGE</div>
+            <div class="loading-title">VILLAGE ROAD</div>
             <div class="loading-bar"><i id="loadFill"></i></div>
             <div class="loading-text" id="loadText">Loading Hilux… 0%</div>
           </div>
@@ -119,7 +114,6 @@ export class ControlsHUD {
       speedo: this.root.querySelector('#speedo'),
       gearChip: this.root.querySelector('#gearChip'),
       gearValue: this.root.querySelector('#gearValue'),
-      audioDebug: this.root.querySelector('#audioDebug'),
       btnFs: this.root.querySelector('#btnFs'),
       btnCam: this.root.querySelector('#btnCam'),
       btnDoor: this.root.querySelector('#btnDoor'),
@@ -240,16 +234,8 @@ export class ControlsHUD {
     };
   }
 
-  /** Set the on-screen temporary 1-line audio debug status. */
-  setAudioDebug(info) {
-    const el = this.el.audioDebug;
-    if (!el || !info) return;
-    const { loaded, total, ctxState, masterGain, err } = info;
-    const gain = Number.isFinite(masterGain) ? masterGain : 0;
-    const errText = err && err !== 'none' ? String(err) : 'none';
-    const text = `SFX: ${loaded}/${total} | Ctx: ${ctxState} | Gain: ${gain.toFixed(2)} | Err: ${errText}`;
-    if (el.textContent !== text) el.textContent = text;
-  }
+  /** Kept as a harmless no-op for old diagnostics callers. */
+  setAudioDebug() {}
 
   /**
    * @param {number} kmh  current speed

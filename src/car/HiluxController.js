@@ -189,6 +189,20 @@ export class HiluxController {
     return this;
   }
 
+  /** Place the car at a world pose (used by the village road start point). */
+  setPose(x, z, yaw, ground) {
+    const y = ground?.getGroundHeightAt ? ground.getGroundHeightAt(x, z) : 0;
+    this.root.position.set(x, y, z);
+    this.yaw = yaw ?? 0;
+    this.root.rotation.y = this.yaw;
+    this.speed = 0;
+    this.longAccel = 0;
+    this.pitch = 0;
+    this.pitchVel = 0;
+    this.roll = 0;
+    this.rollVel = 0;
+  }
+
   /* ------------------------------ input ------------------------------ */
 
   toggleDoors() {
@@ -298,13 +312,43 @@ export class HiluxController {
     this.root.position.x += -sinY * this.speed * dt;
     this.root.position.z += -cosY * this.speed * dt;
 
-    // soft boundary so the Hilux cannot leave the test ground
+    // Soft world boundary: an invisible edge cushions the Hilux. Inside the
+    // outer ring the car is gently held back and bled of speed; only if it
+    // still overruns the outer radius is it clamped and stopped.
     let clamped = false;
-    if (this.root.position.x > WORLD_LIMIT) { this.root.position.x = WORLD_LIMIT; clamped = true; }
-    if (this.root.position.x < -WORLD_LIMIT) { this.root.position.x = -WORLD_LIMIT; clamped = true; }
-    if (this.root.position.z > WORLD_LIMIT) { this.root.position.z = WORLD_LIMIT; clamped = true; }
-    if (this.root.position.z < -WORLD_LIMIT) { this.root.position.z = -WORLD_LIMIT; clamped = true; }
-    if (clamped) this.speed *= 0.4;
+    const maxR = ground?.boundaryRadius ?? 0;
+    if (maxR > 0) {
+      const px = this.root.position.x;
+      const pz = this.root.position.z;
+      let r = Math.hypot(px, pz);
+      if (r > 0.001) {
+        const softR = maxR - 28;
+        if (r > softR) {
+          const t = clamp((r - softR) / 28, 0, 1);
+          const nx = px / r;
+          const nz = pz / r;
+          if (r < maxR) {
+            // ease the nose back toward the playable area and bleed speed smoothly
+            const push = (t * t) * (2.5 + speedAbs * 0.55) * dt;
+            this.root.position.x -= nx * push;
+            this.root.position.z -= nz * push;
+            this.speed *= Math.exp(-(0.35 + 3.1 * t * t) * dt);
+          } else {
+            this.root.position.x = nx * maxR;
+            this.root.position.z = nz * maxR;
+            this.speed *= 0.55;
+            clamped = true;
+          }
+          r = Math.hypot(this.root.position.x, this.root.position.z);
+        }
+      }
+    } else {
+      if (this.root.position.x > WORLD_LIMIT) { this.root.position.x = WORLD_LIMIT; clamped = true; }
+      if (this.root.position.x < -WORLD_LIMIT) { this.root.position.x = -WORLD_LIMIT; clamped = true; }
+      if (this.root.position.z > WORLD_LIMIT) { this.root.position.z = WORLD_LIMIT; clamped = true; }
+      if (this.root.position.z < -WORLD_LIMIT) { this.root.position.z = -WORLD_LIMIT; clamped = true; }
+      if (clamped) this.speed *= 0.4;
+    }
 
     /* ---------------- ground contact & body attitude ---------------- */
     const cx = this.root.position.x;

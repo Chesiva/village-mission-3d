@@ -206,24 +206,6 @@ body {
   transition: background 0.2s, border-color 0.2s, color 0.2s;
 }
 
-/* ------------------------------ audio debug pill ------------------------------ */
-/* Temporary 1-line audio status shown under the speedometer on every page. */
-.audio-pill {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  color: rgba(255, 255, 255, 0.62);
-  background: rgba(0, 0, 0, 0.35);
-  border-radius: 4px;
-  padding: 2px 8px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .gear-chip.drive {
   background: rgba(255, 138, 42, 0.28);
   border-color: rgba(255, 138, 42, 0.7);

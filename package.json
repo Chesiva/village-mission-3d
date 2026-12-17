@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.2.0",
   "type": "module",
-  "description": "Hilux driving and door test stage for the village action-mission game",
+  "description": "Village Mission 3D — Hilux driving game with an Indian village road and countryside",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
