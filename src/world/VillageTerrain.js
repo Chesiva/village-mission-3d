@@ -24,7 +24,7 @@ const ASPHALT_TILE = 7;
 const DIRT_TILE = 3.5;
 const GRASS_TILE = 14;
 const PADDY_TILE = 4;
-const FOG_COLOR = 0xc2d3b8; // green village haze
+const FOG_COLOR = 0xc9cb8f; // sunset haze: warm straw-green (g-dominant, golden)
 
 const ROAD_CONTROL = [
   [0, 270], [-130, 245], [-240, 150], [-290, 25], [-265, -110],
@@ -65,9 +65,13 @@ export class VillageTerrain {
   /* ============================ sky & light ============================ */
 
   _initSky() {
-    // Golden-hour tropical sky: low sun (18°), warm Mie scattering.
-    const elevation = 18;
-    const azimuth = 210;
+    // Sunset: the sun sits low (7°) in the LEFT third of the start heading
+    // (azimuth 196° = 16° left of the road view at the start pose). Its long
+    // raking shadows fall from the left verge across the carriageway, and
+    // the sun lands low-left in the chase frame (uv ≈ 0.33, 0.855), peeking
+    // between two palms, so the anamorphic lens flare keys off a visible disc.
+    const elevation = 7;
+    const azimuth = 196;
     const phi = THREE.MathUtils.degToRad(90 - elevation);
     const theta = THREE.MathUtils.degToRad(azimuth);
     this.sunDir = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
@@ -77,22 +81,43 @@ export class VillageTerrain {
     const sky = new Sky();
     sky.scale.setScalar(1800);
     sky.name = 'VillageSky';
+    // The stock sun disc is 760× the sky radiance — it clips huge areas to
+    // white when the sun is in frame. A dim disc + bloom + the anamorphic
+    // pass below produce the hot golden sun without the white-out.
+    sky.material.uniforms.showSunDisc.value = 0.13;
     const u = sky.material.uniforms;
-    u.turbidity.value = 5.2;
-    u.rayleigh.value = 1.4;
+    u.turbidity.value = 8.6;      // heavy dust/haze → burning orange horizon
+    u.rayleigh.value = 2.1;       // strong reddening of the low sun
     u.mieCoefficient.value = 0.011;
-    u.mieDirectionalG.value = 0.86;
+    u.mieDirectionalG.value = 0.86; // soft forward lobe (no giant white blob)
+    // Sunset cloud banks: warm-lit rims, cool bellies, drifting slowly.
+    u.cloudCoverage.value = 0.52;
+    u.cloudDensity.value = 0.62;
+    u.cloudElevation.value = 0.44;
+    u.cloudScale.value = 0.00022;
+    u.cloudSpeed.value = 0.00005;
+    u.time.value = 6.0;
     u.sunPosition.value.copy(this.sunDir);
     this.scene.add(sky);
+    this.sky = sky;
 
     const envScene = new THREE.Scene();
     const envSky = new Sky();
     envSky.scale.setScalar(600);
     const eu = envSky.material.uniforms;
-    eu.turbidity.value = 5.2;
-    eu.rayleigh.value = 1.4;
+    eu.turbidity.value = 8.6;
+    eu.rayleigh.value = 2.1;
     eu.mieCoefficient.value = 0.011;
     eu.mieDirectionalG.value = 0.86;
+    // The env capture must not contain the sun disc: it would bake a hot
+    // white blob into every reflection. Clouds stay for warm specular sky
+    // reflections on the paint, glass and asphalt.
+    envSky.material.uniforms.showSunDisc.value = 0;
+    eu.cloudCoverage.value = 0.5;
+    eu.cloudDensity.value = 0.6;
+    eu.cloudElevation.value = 0.44;
+    eu.cloudScale.value = 0.00022;
+    eu.time.value = 6.0;
     eu.sunPosition.value.copy(this.sunDir);
     envScene.add(envSky);
 
@@ -100,39 +125,52 @@ export class VillageTerrain {
     pmrem.compileEquirectangularShader?.();
     const envRT = pmrem.fromScene(envScene, 0, 0.1, 1000);
     this.scene.environment = envRT.texture;
-    this.scene.environmentIntensity = 0.34; // sky reflections subtle, not blown out
+    this.scene.environmentIntensity = 0.115; // hot HDR sunset PMREM: keep ambient low for contrast
     this.envRenderTarget = envRT;
     pmrem.dispose();
     envSky.geometry.dispose();
     envSky.material.dispose();
 
-    this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.00155);
+    this.scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0016); // golden haze, stronger at sunset
   }
 
   _initLights() {
     // Warm golden-hour hemisphere: sky = warm amber, ground bounce = deep green.
-    const hemi = new THREE.HemisphereLight(0xffd9a0, 0x2f4a28, 0.62);
+    const hemi = new THREE.HemisphereLight(0xffb877, 0x273d22, 0.42);
     hemi.name = 'VillageHemiLight';
     this.scene.add(hemi);
     this.hemiLight = hemi;
 
     // Low warm sun: #ffe6b8 as requested, with strong contrast against the
     // cooler hemisphere shadows so tree / pole / house shadows read clearly.
-    const sun = new THREE.DirectionalLight(0xffe6b8, 2.8);
+    const sun = new THREE.DirectionalLight(0xffc98a, 3.4);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 210;
-    sun.shadow.camera.left = -40;
-    sun.shadow.camera.right = 40;
-    sun.shadow.camera.top = 40;
-    sun.shadow.camera.bottom = -40;
+    sun.shadow.camera.far = 260;
+    // Low sun → long shadows; widen the frustum so a whole canopy tree and
+    // its shadow across the road stay inside the map.
+    sun.shadow.camera.left = -62;
+    sun.shadow.camera.right = 62;
+    sun.shadow.camera.top = 62;
+    sun.shadow.camera.bottom = -62;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = 0.04;
+    // The ortho frustum above was widened after the shadow camera was built,
+    // so its projection matrix must be rebuilt — otherwise the map still
+    // covers only the default ±5 m and shadows never reach the road.
+    sun.shadow.camera.updateProjectionMatrix();
     this.scene.add(sun);
     this.scene.add(sun.target);
     this.sun = sun;
     this.updateSunTarget(new THREE.Vector3(0, 0, 0));
+  }
+
+  /** Advance the sunset clouds (called once per frame from the main loop). */
+  updateSky(dt) {
+    if (!this.sky) return;
+    const u = this.sky.material.uniforms;
+    if (u.time) u.time.value += dt;
   }
 
   updateSunTarget(target) {

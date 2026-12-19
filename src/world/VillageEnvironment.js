@@ -130,6 +130,8 @@ export class VillageEnvironment {
     this.templates = {};
     this.textures = null;
     this.material = {};
+    this._windUniform = { value: 0 };
+    this.bulbLights = [];
     this.rand = mulberry32(20261217);
 
     this._roadLength = ground.roadLength;
@@ -199,6 +201,9 @@ export class VillageEnvironment {
     this._buildFerns();
     onProgress?.(0.96);
     this._buildRoadsideFoliage();
+    // All tree builders have run: report the true total (palms + banyan +
+    // banana) so counts.trees agrees with this.trees.length.
+    this.counts.trees = this.trees.length;
     onProgress?.(1);
 
     this.ready = true;
@@ -233,7 +238,6 @@ export class VillageEnvironment {
           }
           m.needsUpdate = true;
         }
-        if (/leaf/i.test(o.material?.name || '')) o.castShadow = false;
       });
       root.userData.modelTriangles = countTriangles(root);
     }
@@ -359,6 +363,28 @@ export class VillageEnvironment {
         floorY, groundMin: hmin, groundMax: hmax, footprint: foot, baseX: placed.x, baseZ: placed.z,
       };
       this.landmarksRoot.add(wrapper);
+      wrapper.updateMatrixWorld(true);
+
+      // Tea stall: a real warm bulb light inside the shack, placed on the
+      // GLB's emissive "Bulb" mesh, so the wood, counter and nearby ground
+      // pick up a small amber pool at dusk.
+      if (spec.type === 'tea_stall') {
+        let bulbMesh = null;
+        model.traverse((o) => {
+          if (!bulbMesh && o.isMesh && o.material?.name === 'Bulb') bulbMesh = o;
+        });
+        const bulbLocal = new THREE.Vector3(0, foot.halfH * 0.66, foot.cz);
+        if (bulbMesh) {
+          const box = new THREE.Box3().setFromObject(bulbMesh);
+          bulbLocal.copy(wrapper.worldToLocal(box.getCenter(new THREE.Vector3())));
+        }
+        const bulbLight = new THREE.PointLight(0xffb45a, 7.0, 10.0, 2.0);
+        bulbLight.name = `${id}_bulbLight`;
+        bulbLight.position.copy(bulbLocal);
+        bulbLight.castShadow = false;
+        wrapper.add(bulbLight);
+        this.bulbLights.push(bulbLight);
+      }
 
       // Collision box (world-space centre, OBB).
       const wcx = placed.x + sinY * foot.cz;
@@ -380,6 +406,7 @@ export class VillageEnvironment {
     this.counts.landmarks = this.landmarks.length;
     this.counts.teaStalls = this.landmarks.filter((l) => l.type === 'tea_stall').length;
     this.counts.houses = this.landmarks.filter((l) => l.type === 'village_house').length;
+    this.counts.bulbLights = this.bulbLights.length;
   }
 
   /* ---------------------------- milestones --------------------------- */
@@ -846,7 +873,9 @@ export class VillageEnvironment {
       for (const part of parts) {
         const mesh = new THREE.InstancedMesh(part.geometry, part.material, trees.length);
         mesh.name = `Village${label[type]}_${part.matName}`;
-        mesh.castShadow = !part.isLeaf;
+        // Palm fronds cast: the shadow map honours alphaTest cut-outs, so
+        // the frond silhouette (not a solid quad) lands on the road.
+        mesh.castShadow = true;
         mesh.receiveShadow = true;
         for (let i = 0; i < trees.length; i++) {
           const t = trees[i];
@@ -925,7 +954,9 @@ export class VillageEnvironment {
     for (const part of parts) {
       const mesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
       mesh.name = `VillageBanyan_${part.matName}`;
-      mesh.castShadow = !part.isLeaf;
+      // The banyan crown is the tree that must throw a big shadow across
+      // the road at golden hour — leaves included.
+      mesh.castShadow = true;
       mesh.receiveShadow = true;
       for (let i = 0; i < placements.length; i++) {
         const t = placements[i];
@@ -993,7 +1024,7 @@ export class VillageEnvironment {
     for (const part of parts) {
       const mesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
       mesh.name = `VillageBanana_${part.matName}`;
-      mesh.castShadow = !part.isLeaf;
+      mesh.castShadow = true;
       mesh.receiveShadow = true;
       for (let i = 0; i < placements.length; i++) {
         const t = placements[i];
@@ -1087,6 +1118,39 @@ export class VillageEnvironment {
     this.material.wildGrass = make(t.wildGrass, 0.4, { envMapIntensity: 0.3 });
     this.material.bush = make(t.bush, 0.42, { envMapIntensity: 0.28 });
     this.material.fern = make(t.fern, 0.38, { envMapIntensity: 0.3 });
+    // Evening breeze: paddy / grass / ferns / bushes sway in the vertex
+    // shader (the card tip moves, the root stays planted).
+    this._addWindSway(this.material.paddy, 1.0);
+    this._addWindSway(this.material.wildGrass, 0.8);
+    this._addWindSway(this.material.fern, 0.6);
+    this._addWindSway(this.material.bush, 0.32);
+  }
+
+  /** Inject a wind sway into an instanced foliage material. */
+  _addWindSway(mat, strength = 1) {
+    const wind = this._windUniform;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = wind;
+      shader.uniforms.uWindStrength = { value: strength };
+      shader.vertexShader = 'uniform float uWindTime;\nuniform float uWindStrength;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         #ifdef USE_INSTANCING
+           float windPhase = instanceMatrix[3].x * 0.31 + instanceMatrix[3].z * 0.23;
+           float windW = clamp(position.y / 0.8, 0.0, 1.0);
+           float windSway = sin(uWindTime * 1.6 + windPhase) * 0.055 + sin(uWindTime * 2.9 + windPhase * 1.7) * 0.022;
+           transformed.x += windSway * windW * uWindStrength;
+           transformed.z += windSway * 0.6 * windW * uWindStrength;
+         #endif`,
+      );
+    };
+    mat.customProgramCacheKey = () => 'villageWind_' + strength.toFixed(2);
+    mat.needsUpdate = true;
+  }
+
+  /** Advance the foliage wind clock (called once per frame). */
+  updateWind(dt) {
+    this._windUniform.value += dt;
   }
 
   _buildPaddyTufts() {

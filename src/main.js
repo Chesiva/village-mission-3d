@@ -26,9 +26,10 @@ function readViewportSize() {
 }
 
 function preferredPixelRatio() {
-  const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches;
-  // A smaller backing buffer avoids mobile GPU memory pressure on rotation.
-  return Math.min(window.devicePixelRatio || 1, coarsePointer ? 1.5 : 1.75);
+  // The Step 4 post stack is fill-rate heavy (blur + bloom + grade), so the
+  // backing buffer is capped at 1.5 on every device — this is also the DPR
+  // the composer is built with, and resizeRenderer() must not exceed it.
+  return Math.min(window.devicePixelRatio || 1, 1.5);
 }
 
 /* ----------------------------- renderer ---------------------------- */
@@ -41,7 +42,7 @@ renderer.setPixelRatio(preferredPixelRatio());
 // CSS owns the display size (100vw × 100dvh); Three owns only the buffer size.
 renderer.setSize(initialViewport.width, initialViewport.height, false);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 0.62; // golden hour: readable road & paint without blowing highlights
+renderer.toneMappingExposure = 0.92; // sunset ACES: glowing sky, deep shadows, unclipped sun
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 app.appendChild(renderer.domElement);
 
@@ -158,7 +159,7 @@ function resizeRenderer() {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(preferredPixelRatio());
   renderer.setSize(width, height, false);
-  post?.resize();
+  post?.resize(); // re-clamps DPR + rebuilds composer targets
 }
 
 function scheduleResize() {
@@ -188,6 +189,8 @@ renderer.setAnimationLoop(() => {
   const input = hud.getInput();
   controller.update(dt, input, ground);
   cameraRig.update(dt);
+  ground.updateSky(dt);
+  environment.updateWind(dt);
   ground.updateSunTarget(controller.position);
   dust.update(dt, controller, ground, camera, renderer);
 
@@ -223,6 +226,10 @@ Promise.all([
   environment.load((progress) => hud.setLoading(0.5 + progress * 0.5)),
 ])
   .then(() => {
+    // The post stack was built before the world loaded; its foliage / palm /
+    // banyan materials must be switched to linear AFTER they exist, or they
+    // get tone-mapped twice and render black.
+    post.syncSceneMaterials();
     hud.setLoading(null);
     // small debug surface, only when opened with ?debug
     post.controller = controller;
